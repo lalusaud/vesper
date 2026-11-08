@@ -1,4 +1,6 @@
 import json
+import os
+import time
 from pathlib import Path
 from unittest.mock import patch
 import pytest
@@ -21,6 +23,29 @@ def test_probe_video_survives_unknown_frame_rate(mock_run,tmp_path):
     mock_run.return_value.stdout=json.dumps({"streams":[{"codec_type":"video","width":1920,"height":1080,"avg_frame_rate":"0/0"}],"format":{}})
     info=probe_video(p)
     assert info.fps==0.0
+
+def test_parse_engine_progress_structured_and_fallback():
+    from upscaler.core.backends import parse_engine_progress
+    percent,status=parse_engine_progress('OVE-PROGRESS: {"completed": 30, "total": 120}')
+    assert percent==25 and "30/120" in status
+    assert parse_engine_progress('OVE-PROGRESS: {"completed": 150, "total": 120}') is None
+    assert parse_engine_progress("irrelevant text") is None
+    assert parse_engine_progress("model downloading  50%")[0]==50
+    percent,status=parse_engine_progress("inference: 60/120 frames checkpointed")
+    assert percent==50
+
+def test_purge_expired_uploads(monkeypatch,tmp_path):
+    from upscaler import web_server
+    uploads=tmp_path/"uploads"; uploads.mkdir()
+    old,fresh=uploads/"old.mp4",uploads/"fresh.mp4"
+    old.write_bytes(b"x"); fresh.write_bytes(b"y")
+    past=time.time()-1000
+    os.utime(old,(past,past))
+    monkeypatch.setattr(web_server,"UPLOAD_DIR",uploads)
+    monkeypatch.setattr(web_server,"_upload_ttl_seconds",lambda: 900.0)
+    assert web_server.purge_expired_uploads()==["old.mp4"]
+    monkeypatch.setattr(web_server,"_upload_ttl_seconds",lambda: 0.0)
+    assert web_server.purge_expired_uploads()==[]
 
 def test_pipeline_rejects_unsupported_scale(tmp_path):
     class Backend: pass

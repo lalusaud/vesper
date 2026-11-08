@@ -15,5 +15,8 @@ test = ["pytest>=8"]
 [project.scripts]
 vesper = "upscaler.app:main"
 
+[tool.pytest.ini_options]
+pythonpath = ["."]
+
 [tool.setuptools.packages.find]
 include = ["upscaler*"]

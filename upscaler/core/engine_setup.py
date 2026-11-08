@@ -29,6 +29,14 @@ DEFAULT_ENGINE_REPO = ENGINE_DIR / "Real-ESRGAN"
 DEFAULT_ENGINE_RUNTIME = ENGINE_DIR / "runtime"
 
 _CHECKPOINT_RUNNER_HELPER = r'''
+def _ove_report_progress(completed, total):
+    import json
+    if total <= 0 or (completed % 10 != 0 and completed != total):
+        return
+    payload = json.dumps({'completed': int(completed), 'total': int(total)})
+    print(f'OVE-PROGRESS: {payload}', flush=True)
+
+
 def _ove_write_preview(args, frame, frame_index):
     preview_frame = getattr(args, 'preview_frame', None)
     if preview_frame and frame_index == 0:
@@ -122,6 +130,7 @@ def _ove_checkpointed_video(args, reader, upsampler, face_enhancer, device,
             if device is not None and getattr(device, 'type', None) == 'cuda':
                 torch.cuda.synchronize(device)
             pbar.update(1)
+            _ove_report_progress(frame_index, total_frames)
             frame_index += 1
 
             chunk_finished = frame_index % chunk_frames == 0 or frame_index == total_frames
@@ -362,6 +371,24 @@ def _runtime_works(python: Path, repo: Path) -> bool:
     return _runtime_import_error(python, repo) is None
 
 
+def gpu_detected() -> bool:
+    """Best-effort CUDA GPU detection that also works inside containers,
+    where the nvidia-smi binary may not be present."""
+    nvidia_smi = shutil.which("nvidia-smi")
+    if nvidia_smi:
+        try:
+            result = subprocess.run([nvidia_smi, "-L"], capture_output=True, text=True,
+                                    check=False, timeout=10)
+            if result.returncode == 0 and result.stdout.strip():
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    try:
+        return any(Path("/dev").glob("nvidia*"))
+    except OSError:
+        return False
+
+
 def _write_platform_video_runner(repo: Path, runtime: Path) -> Path:
     """Create a private runner with CPU/MPS support without modifying upstream files."""
     upstream = repo / "inference_realesrgan_video.py"
@@ -417,6 +444,7 @@ def _write_platform_video_runner(repo: Path, runtime: Path) -> Path:
     if preview_frames_dir:
         os.makedirs(preview_frames_dir, exist_ok=True)
     preview_index = 0
+    total_frames = len(reader)
     pbar = tqdm(total=len(reader), unit='frame', desc='inference')"""
     if frame_loop_anchor not in text:
         raise RuntimeError("Could not prepare completed-frame preview output")
@@ -433,7 +461,8 @@ def _write_platform_video_runner(repo: Path, runtime: Path) -> Path:
                 preview_image = cv2.resize(output, (preview_width, preview_height), interpolation=cv2.INTER_AREA)
                 preview_path = os.path.join(preview_frames_dir, f'{preview_index:08d}.jpg')
                 cv2.imwrite(preview_path, preview_image, [cv2.IMWRITE_JPEG_QUALITY, 72])
-                preview_index += 1"""
+                preview_index += 1
+            _ove_report_progress(pbar.n + 1, total_frames)"""
     if preview_anchor not in text:
         raise RuntimeError("Could not add first-frame preview output to the upstream video runner")
     text = text.replace(preview_anchor, preview_write)
@@ -529,7 +558,7 @@ def ensure_realesrgan(repo: str | Path, runtime: str | Path, progress: Progress,
     # CUDA/MPS availability is handled by PyTorch at runtime; CPU is the fallback.
     if use_system_torch:
         torch_command = None
-    elif platform.system() in {"Linux", "Windows"} and shutil.which("nvidia-smi"):
+    elif platform.system() in {"Linux", "Windows"} and gpu_detected():
         torch_command = [str(python), "-m", "pip", "install", "torch", "torchvision",
                          "--index-url", "https://download.pytorch.org/whl/cu128"]
     elif platform.system() in {"Linux", "Windows"}:
@@ -539,8 +568,16 @@ def ensure_realesrgan(repo: str | Path, runtime: str | Path, progress: Progress,
         # macOS PyTorch wheels provide MPS where supported by the hardware/OS.
         torch_command = [str(python), "-m", "pip", "install", "torch", "torchvision"]
     if torch_command:
-        _run(torch_command, repo,
-             progress, 30, 65, "Installing PyTorch", cancel_event)
+        try:
+            _run(torch_command, repo,
+                 progress, 30, 65, "Installing PyTorch", cancel_event)
+        except RuntimeError:
+            # Some platform_indexes distributions (notably aarch64 CUDA wheels)
+            # have incomplete dependency wheels on the PyTorch index alone;
+            # retry once with PyPI available as a second source.
+            retry_command = torch_command + ["--extra-index-url", "https://pypi.org/simple"]
+            _run(retry_command, repo,
+                 progress, 30, 65, "Installing PyTorch", cancel_event)
     # BasicSR's sdist declares torch as a setup-time dependency. Disabling build
     # isolation lets it use the already-installed platform-specific PyTorch wheel.
     dependency_command = [str(python), "-m", "pip", "install", "--no-build-isolation"]

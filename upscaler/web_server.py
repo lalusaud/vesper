@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
 from uuid import uuid4
@@ -23,6 +24,36 @@ VIDEO_EXTENSIONS = {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi"}
 ALLOWED_HOSTS = {"127.0.0.1:8765", "localhost:8765", "127.0.0.1:5173", "localhost:5173", "127.0.0.1:5174", "localhost:5174"}
 ALLOWED_ORIGINS = {"http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:5174", "http://localhost:5174", "http://127.0.0.1:8765", "http://localhost:8765"}
 LOOPBACK_CLIENTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+
+
+def _upload_ttl_seconds() -> float:
+    """Retention window for uploaded videos in seconds (VESPER_UPLOAD_TTL_HOURS, 0 disables)."""
+    try:
+        hours = float(os.environ.get("VESPER_UPLOAD_TTL_HOURS", "72"))
+    except ValueError:
+        hours = 72.0
+    return hours * 3600
+
+
+def purge_expired_uploads(now: float | None = None) -> list[str]:
+    """Delete uploaded videos older than the retention window."""
+    ttl = _upload_ttl_seconds()
+    if ttl <= 0:
+        return []
+    now = time.time() if now is None else now
+    removed: list[str] = []
+    if not UPLOAD_DIR.is_dir():
+        return removed
+    for candidate in UPLOAD_DIR.iterdir():
+        try:
+            if not candidate.is_file():
+                continue
+            if now - candidate.stat().st_mtime > ttl:
+                candidate.unlink()
+                removed.append(candidate.name)
+        except OSError:
+            continue
+    return removed
 
 
 def _inside(path: str | Path, *roots: Path) -> Path:
@@ -244,6 +275,9 @@ class BrowserHandler(BaseHTTPRequestHandler):
         except Exception:
             target.unlink(missing_ok=True)
             raise
+        purged = purge_expired_uploads()
+        if purged:
+            print(f"[browser] Purged {len(purged)} expired upload(s)", flush=True)
         self._json(200, {"path": str(target), "name": name, "bytes": length})
 
     def _new_output(self, suggested: str) -> Path:
@@ -283,6 +317,9 @@ def main() -> None:
     host = os.environ.get("VESPER_WEB_HOST", "127.0.0.1")
     global_server = LoopbackHTTPServer((host, int(os.environ.get("OVE_WEB_PORT", "8765"))), BrowserHandler)
     desktop_bridge._web_server_mode = True
+    purged = purge_expired_uploads()
+    if purged:
+        print(f"[browser] Purged {len(purged)} expired upload(s) at startup", flush=True)
     display_host = "127.0.0.1" if host == "0.0.0.0" else host
     print(f"Browser API listening on http://{display_host}:{global_server.server_port}")
     try:

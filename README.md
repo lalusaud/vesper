@@ -20,7 +20,7 @@ To use the app in a regular browser, create the project environment once if you 
 npm run web
 ```
 
-Open `http://127.0.0.1:5174`. Browser mode uses the browser's video picker, uploads the selected video to a local project folder, runs inference on this computer, and offers the finished export as a browser download. Browser exports are stored in the ignored `web-data/outputs/` folder. Desktop exports default to the source video's folder. The browser API listens only on loopback; it is not exposed to other devices.
+Open `http://127.0.0.1:5174`. Browser mode uses the browser's video picker, uploads the selected video to a local project folder, runs inference on this computer, and offers the finished export as a browser download. Browser exports are stored in the ignored `web-data/outputs/` folder. Desktop exports default to the source video's folder. Uploaded videos are deleted after 72 hours by default; set `VESPER_UPLOAD_TTL_HOURS` (0 disables deletion) to change retention. The browser API listens only on loopback; it is not exposed to other devices.
 
 ## Docker on Linux servers and DGX Spark
 
@@ -40,15 +40,24 @@ docker compose --profile nvidia up --build -d
 
 The NVIDIA profile passes the host GPU into the container. On first processing, Vesper installs CUDA PyTorch and Real-ESRGAN dependencies into the persistent project-local engine environment.
 
-On DGX Spark, authenticate to NVIDIA NGC first if your account requires it, then start the Spark profile:
+On DGX Spark, start the default slim Spark profile:
+
+```bash
+docker compose --profile spark up --build -d
+```
+
+The slim Spark profile uses a compact Node.js base image, so the image itself stays small. On first processing it installs CUDA PyTorch aarch64 wheels into the project-local engine environment (several GB, one time) together with the Real-ESRGAN dependencies and the selected model. GB10 (compute capability 12.1) runs the sm_120/PTX kernels shipped in those wheels through Blackwell forward compatibility, and the first run may JIT-compile a few kernels briefly.
+
+If you prefer NVIDIA's preinstalled PyTorch stack instead:
 
 ```bash
 docker login nvcr.io
 # Username: $oauthtoken; password: your NGC API key
-docker compose --profile spark up --build -d
+docker compose --profile spark-ngc up --build -d
 ```
 
-The Spark profile uses NVIDIA's `nvcr.io/nvidia/pytorch:25.11-py3` image, including its ARM64-compatible CUDA/PyTorch stack. Vesper creates an isolated Python environment that can see the image's system packages, keeps that PyTorch installation intact, and installs only the Real-ESRGAN-side requirements. To choose another compatible image tag, set `VESPER_SPARK_IMAGE` in the environment before running Compose. First run still downloads Real-ESRGAN source, Python dependencies, and the selected model.
+The `spark-ngc` profile uses NVIDIA's `nvcr.io/nvidia/pytorch:25.11-py3` image (~19 GB), including its ARM64-compatible CUDA/PyTorch stack. Set `VESPER_SPARK_IMAGE` in the environment to choose another compatible image tag. Both Spark paths still download the Real-ESRGAN source and selected model on first run.
+
 
 Open `http://127.0.0.1:5174` on the server itself. To access a remote server from your Mac, keep the SSH tunnel open in a terminal:
 
@@ -56,7 +65,7 @@ Open `http://127.0.0.1:5174` on the server itself. To access a remote server fro
 ssh -N -L 5174:127.0.0.1:5174 <user>@<server-address>
 ```
 
-Then open `http://127.0.0.1:5174` on the Mac. Only the browser UI port is published, and it is bound to loopback on the server. The API remains inside the container. Stop a profile with `docker compose --profile <cpu|nvidia|spark> down`; persistent data folders are left in place. Do not run multiple profiles at once because they share the same host port.
+Then open `http://127.0.0.1:5174` on the Mac. Only the browser UI port is published, and it is bound to loopback on the server. The API remains inside the container, and each container reports its status through a Docker healthcheck on `/api/health`. Stop a profile with `docker compose --profile <cpu|nvidia|spark|spark-ngc> down`; persistent data folders are left in place. Do not run multiple profiles at once because they share the same host port.
 
 The container definitions provide a reproducible deployment path, but actual DGX Spark throughput and every upstream Python dependency combination still need validation on Spark hardware. Do not expose port 5174 directly to an untrusted network; use SSH tunneling or a separately secured reverse proxy.
 
@@ -165,7 +174,7 @@ For a short sample, choose a source with audio and export to MP4. The output is 
 
 - Ubuntu x86_64 + RTX 3060 Ti is the first target. CUDA and PyTorch versions must be compatible with the installed NVIDIA driver.
 - Windows, macOS, and Linux use the same Electron/React UI and FFmpeg workflow. Inference acceleration depends on the platform: NVIDIA CUDA on compatible Windows/Linux systems, Apple MPS on supported Apple Silicon systems, or CPU fallback.
-- DGX Spark GB10 is ARM64. Its Compose profile reuses the NVIDIA PyTorch container's preinstalled stack; validate dependencies and performance on the actual device before production use.
+- DGX Spark GB10 is ARM64. The slim Spark profile installs CUDA PyTorch aarch64 wheels at first run and was smoke-tested on GB10 hardware (sm_121 is served by the wheels' Blackwell forward-compatible kernels); the NGC fallback profile reuses the NVIDIA PyTorch container's preinstalled stack instead. Long-running throughput on Spark still needs validation before production use.
 - FFmpeg export currently uses `libx264`; ensure the installed FFmpeg build includes it. Audio is stream-copied, so an unusual source audio codec may not fit MP4; transcode audio or choose a different container if muxing fails.
 - The backend selects `realesr-general-x4v3` for general scenes. This upstream model has a native 4× output scale; the requested 2× output is generated with the script's output scaling option. Review upstream documentation and test output quality on representative footage.
 

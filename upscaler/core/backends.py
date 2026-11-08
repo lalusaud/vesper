@@ -2,7 +2,7 @@
 from __future__ import annotations
 from abc import ABC, abstractmethod
 from pathlib import Path
-import os, re, subprocess
+import json, os, re, subprocess
 import sys
 import threading
 import time
@@ -14,6 +14,31 @@ from .cancellation import ProcessingCancelled
 Progress = Callable[[int, str], None]
 Preview = Callable[[Path], None]
 CHECKPOINT_CHUNK_FRAMES = 120
+
+STRUCTURED_PROGRESS_PATTERN = re.compile(r"OVE-PROGRESS:\s*(\{.*\})")
+
+
+def parse_engine_progress(line: str) -> tuple[int, str] | None:
+    """Parse a structured OVE-PROGRESS line emitted by the engine runner, falling
+    back to the tqdm percentage/fraction text written by the upstream script."""
+    structured = STRUCTURED_PROGRESS_PATTERN.search(line)
+    if structured:
+        try:
+            payload = json.loads(structured.group(1))
+            completed, total = int(payload.get("completed", 0)), int(payload.get("total", 0))
+            if total > 0 and 0 <= completed <= total:
+                percent = min(99, round(100 * completed / total))
+                stage = payload.get("stage") or "inference"
+                return percent, f"{stage}: {completed}/{total} frames"
+        except (ValueError, TypeError):
+            pass
+    match = re.search(r"(\d+)%", line)
+    if match:
+        return min(99, int(match.group(1))), line.strip()
+    fraction = re.search(r"(\d+)/(\d+)", line)
+    if fraction and int(fraction.group(2)) > 0:
+        return min(99, round(100 * int(fraction.group(1)) / int(fraction.group(2)))), line.strip()
+    return None
 
 class VideoBackend(ABC):
     name: str
@@ -105,14 +130,9 @@ class RealESRGANBackend(VideoBackend):
         preview_watcher.start()
         assert proc.stdout
         for line in proc.stdout:
-            m = re.search(r"(\d+)%", line)
-            if m:
-                progress(min(99, int(m.group(1))), line.strip())
-            else:
-                fraction = re.search(r"(\d+)/(\d+)", line)
-                if fraction and int(fraction.group(2)) > 0:
-                    percent = int(100 * int(fraction.group(1)) / int(fraction.group(2)))
-                    progress(min(99, percent), line.strip())
+            progress_event = parse_engine_progress(line)
+            if progress_event:
+                progress(*progress_event)
         code = proc.wait()
         publish_preview()
         preview_watcher.join(timeout=1)
