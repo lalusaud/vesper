@@ -273,9 +273,11 @@ class LoopbackHTTPServer(ThreadingHTTPServer):
 
 
 def main() -> None:
-    global_server = LoopbackHTTPServer(("127.0.0.1", int(os.environ.get("OVE_WEB_PORT", "8765"))), BrowserHandler)
+    host = os.environ.get("VESPER_WEB_HOST", "127.0.0.1")
+    global_server = LoopbackHTTPServer((host, int(os.environ.get("OVE_WEB_PORT", "8765"))), BrowserHandler)
     desktop_bridge._web_server_mode = True
-    print(f"Browser API listening on http://127.0.0.1:{global_server.server_port}")
+    display_host = "127.0.0.1" if host == "0.0.0.0" else host
+    print(f"Browser API listening on http://{display_host}:{global_server.server_port}")
     try:
         global_server.serve_forever(poll_interval=0.25)
     except KeyboardInterrupt:

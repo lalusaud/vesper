@@ -1,0 +1,15 @@
+.git
+.venv
+node_modules
+renderer-dist
+engine
+web-data
+outputs
+work
+models/*.pth
+models/*.download
+__pycache__
+*.py[cod]
+.pytest_cache
+.DS_Store
+*.egg-info

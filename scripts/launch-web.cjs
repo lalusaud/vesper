@@ -21,11 +21,12 @@ async function waitFor(url, processRef, label) {
 }
 
 async function main() {
+  const webHost = process.env.VESPER_WEB_HOST || '127.0.0.1';
   const pythonCommand = fs.existsSync(python) ? python : (process.platform === 'win32' ? 'python' : 'python3');
   const backend = spawn(pythonCommand, ['-u', '-m', 'upscaler.web_server'], {
     cwd: root, stdio: 'inherit', env: { ...process.env, PYTHONUNBUFFERED: '1' },
   });
-  const vite = spawn(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['vite', '--host', '127.0.0.1', '--port', '5174'], {
+  const vite = spawn(process.platform === 'win32' ? 'npx.cmd' : 'npx', ['vite', '--host', webHost, '--port', '5174'], {
     cwd: root, stdio: 'inherit', shell: process.platform === 'win32',
   });
   const stop = () => { backend.kill(); vite.kill(); };

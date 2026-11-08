@@ -22,13 +22,51 @@ npm run web
 
 Open `http://127.0.0.1:5174`. Browser mode uses the browser's video picker, uploads the selected video to a local project folder, runs inference on this computer, and offers the finished export as a browser download. Browser exports are stored in the ignored `web-data/outputs/` folder. Desktop exports default to the source video's folder. The browser API listens only on loopback; it is not exposed to other devices.
 
+## Docker on Linux servers and DGX Spark
+
+Docker Compose runs the browser UI, local API, FFmpeg, and AI runtime together. Use one profile at a time; the UI port is published on host loopback only. Uploaded videos, completed exports, downloaded models, and the Real-ESRGAN environment persist in `web-data/`, `models/`, and `engine/` beside the Compose file.
+
+On a regular Linux machine without a GPU, build and run the CPU profile:
+
+```bash
+docker compose --profile cpu up --build -d
+```
+
+On an NVIDIA Linux server such as the RTX 3060 Ti target, install Docker Compose and NVIDIA Container Toolkit, then use the GPU profile:
+
+```bash
+docker compose --profile nvidia up --build -d
+```
+
+The NVIDIA profile passes the host GPU into the container. On first processing, Vesper installs CUDA PyTorch and Real-ESRGAN dependencies into the persistent project-local engine environment.
+
+On DGX Spark, authenticate to NVIDIA NGC first if your account requires it, then start the Spark profile:
+
+```bash
+docker login nvcr.io
+# Username: $oauthtoken; password: your NGC API key
+docker compose --profile spark up --build -d
+```
+
+The Spark profile uses NVIDIA's `nvcr.io/nvidia/pytorch:25.11-py3` image, including its ARM64-compatible CUDA/PyTorch stack. Vesper creates an isolated Python environment that can see the image's system packages, keeps that PyTorch installation intact, and installs only the Real-ESRGAN-side requirements. To choose another compatible image tag, set `VESPER_SPARK_IMAGE` in the environment before running Compose. First run still downloads Real-ESRGAN source, Python dependencies, and the selected model.
+
+Open `http://127.0.0.1:5174` on the server itself. To access a remote server from your Mac, keep the SSH tunnel open in a terminal:
+
+```bash
+ssh -N -L 5174:127.0.0.1:5174 <user>@<server-address>
+```
+
+Then open `http://127.0.0.1:5174` on the Mac. Only the browser UI port is published, and it is bound to loopback on the server. The API remains inside the container. Stop a profile with `docker compose --profile <cpu|nvidia|spark> down`; persistent data folders are left in place. Do not run multiple profiles at once because they share the same host port.
+
+The container definitions provide a reproducible deployment path, but actual DGX Spark throughput and every upstream Python dependency combination still need validation on Spark hardware. Do not expose port 5174 directly to an untrusted network; use SSH tunneling or a separately secured reverse proxy.
+
 Real-ESRGAN processing checkpoints every 120 frames (about four seconds at 30 fps). If the app or browser service stops unexpectedly, restart it and start the same source, model, scale, and output path again to reuse completed chunks. The browser remembers the pending output path; in the desktop app, keep the same export path to resume. Manually cancelling a job removes its checkpoints.
 
 Stop the command with Ctrl+C when finished. Use `npm run dev` to launch the native desktop app.
 
-## Ubuntu setup
+## Ubuntu desktop setup
 
-Tested target: Ubuntu 22.04/24.04 x86_64 with NVIDIA RTX 3060 Ti. DGX Spark is a separate ARM64 target and is not yet validated; install an ARM64-compatible PyTorch/CUDA stack and confirm upstream Real-ESRGAN dependencies before expecting inference to work.
+Native desktop target: Ubuntu 22.04/24.04 x86_64 with NVIDIA RTX 3060 Ti. For a Linux server or DGX Spark deployment, use the Docker Compose instructions above.
 
 Install FFmpeg, Python 3.10–3.12, and Node.js 22 or newer:
 
@@ -127,7 +165,7 @@ For a short sample, choose a source with audio and export to MP4. The output is 
 
 - Ubuntu x86_64 + RTX 3060 Ti is the first target. CUDA and PyTorch versions must be compatible with the installed NVIDIA driver.
 - Windows, macOS, and Linux use the same Electron/React UI and FFmpeg workflow. Inference acceleration depends on the platform: NVIDIA CUDA on compatible Windows/Linux systems, Apple MPS on supported Apple Silicon systems, or CPU fallback.
-- DGX Spark GB10 is ARM64 and needs its own dependency and performance validation. Do not assume x86 wheels, binaries, or the upstream script work there unchanged.
+- DGX Spark GB10 is ARM64. Its Compose profile reuses the NVIDIA PyTorch container's preinstalled stack; validate dependencies and performance on the actual device before production use.
 - FFmpeg export currently uses `libx264`; ensure the installed FFmpeg build includes it. Audio is stream-copied, so an unusual source audio codec may not fit MP4; transcode audio or choose a different container if muxing fails.
 - The backend selects `realesr-general-x4v3` for general scenes. This upstream model has a native 4× output scale; the requested 2× output is generated with the script's output scaling option. Review upstream documentation and test output quality on representative footage.
 

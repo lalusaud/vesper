@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import json
 from pathlib import Path
 import platform
 import shutil
@@ -301,6 +302,35 @@ def _runtime_import_error(python: Path, repo: Path) -> str | None:
     return None if result.returncode == 0 else (result.stderr or result.stdout or "Unknown import error")[-2400:]
 
 
+def _system_torch_info(command: list[str]) -> dict | None:
+    """Return the preinstalled PyTorch details used by NVIDIA container images."""
+    script = (
+        "import json, torch, torchvision, numpy; "
+        "print(json.dumps({'torch': torch.__version__, 'torchvision': torchvision.__version__, "
+        "'numpy': numpy.__version__, 'path': torch.__file__, 'cuda': torch.version.cuda, "
+        "'available': torch.cuda.is_available()}))"
+    )
+    try:
+        result = subprocess.run(command + ["-c", script], capture_output=True, text=True,
+                                check=False, timeout=60)
+        if result.returncode == 0:
+            return json.loads(result.stdout.strip().splitlines()[-1])
+    except (OSError, subprocess.TimeoutExpired, ValueError, json.JSONDecodeError):
+        pass
+    return None
+
+
+def _runtime_uses_system_torch(python: Path, runtime: Path) -> bool:
+    info = _system_torch_info([str(python)])
+    if not info or not info.get("path"):
+        return False
+    try:
+        Path(info["path"]).resolve().relative_to(runtime.resolve())
+    except ValueError:
+        return True
+    return False
+
+
 def _patch_basicsr_torchvision_import(python: Path) -> bool:
     """Adapt BasicSR 1.4.x to torchvision versions that removed functional_tensor."""
     result = subprocess.run(
@@ -416,8 +446,21 @@ def ensure_realesrgan(repo: str | Path, runtime: str | Path, progress: Progress,
     repo = Path(repo).expanduser().resolve()
     runtime = Path(runtime).expanduser().resolve()
     runtime.parent.mkdir(parents=True, exist_ok=True)
+    use_system_torch = os.environ.get("VESPER_USE_SYSTEM_TORCH", "").lower() in {"1", "true", "yes"}
     if cancel_event and cancel_event.is_set():
         raise ProcessingCancelled("Processing cancelled by user")
+
+    system_torch = None
+    if use_system_torch:
+        system_python = [sys.executable]
+        system_version = _python_version(system_python)
+        system_torch = _system_torch_info(system_python)
+        if not system_version or system_version[0] != 3 or not 10 <= system_version[1] <= 12:
+            raise RuntimeError("The container's Python must be version 3.10–3.12 for the Real-ESRGAN dependencies.")
+        if not system_torch:
+            raise RuntimeError("This GPU container must provide importable PyTorch and torchvision.")
+        if not system_torch.get("cuda") or not system_torch.get("available"):
+            raise RuntimeError("PyTorch is installed, but CUDA is unavailable in this container. Check GPU passthrough and the NVIDIA container runtime.")
 
     if not (repo / "inference_realesrgan_video.py").is_file():
         progress(2, "Downloading Real-ESRGAN source…")
@@ -441,8 +484,10 @@ def ensure_realesrgan(repo: str | Path, runtime: str | Path, progress: Progress,
     python = _python_in(runtime)
     runtime_version = _python_version([str(python)]) if python.is_file() else None
     if runtime_version and runtime_version[0] == 3 and 10 <= runtime_version[1] <= 12:
-        _patch_basicsr_torchvision_import(python)
-        if _runtime_works(python, repo):
+        has_requested_torch = not use_system_torch or _runtime_uses_system_torch(python, runtime)
+        if has_requested_torch:
+            _patch_basicsr_torchvision_import(python)
+        if has_requested_torch and _runtime_works(python, repo):
             _write_platform_video_runner(repo, runtime)
             progress(25, "Real-ESRGAN runtime is ready")
             return python
@@ -450,7 +495,7 @@ def ensure_realesrgan(repo: str | Path, runtime: str | Path, progress: Progress,
         python = None
 
     if python is None or not python.is_file():
-        base_python = _supported_engine_python()
+        base_python = [sys.executable] if use_system_torch else _supported_engine_python()
         if base_python is None:
             raise RuntimeError(
                 "Real-ESRGAN's BasicSR dependency currently requires Python 3.10–3.12. "
@@ -459,17 +504,25 @@ def ensure_realesrgan(repo: str | Path, runtime: str | Path, progress: Progress,
             )
         progress(18, f"Creating the isolated AI environment with Python {'.'.join(map(str, _python_version(base_python)))}…")
         runtime.parent.mkdir(parents=True, exist_ok=True)
-        create = subprocess.run(base_python + ["-m", "venv", "--clear", str(runtime)],
+        venv_command = base_python + ["-m", "venv", "--clear"]
+        if use_system_torch:
+            venv_command.append("--system-site-packages")
+        create = subprocess.run(venv_command + [str(runtime)],
                                  capture_output=True, text=True, check=False)
         if create.returncode:
             raise RuntimeError("Could not create the compatible AI environment:\n" + (create.stderr or create.stdout)[-1800:])
         python = _python_in(runtime)
 
-    _run([str(python), "-m", "pip", "install", "--upgrade", "pip", "setuptools<82", "wheel", "cython", "numpy"], repo,
+    build_tools = [str(python), "-m", "pip", "install", "--upgrade", "pip", "setuptools<82", "wheel", "cython"]
+    if not use_system_torch:
+        build_tools.append("numpy")
+    _run(build_tools, repo,
          progress, 20, 28, "Preparing Python build tools", cancel_event)
     # The official PyTorch pip wheels select the platform build for the active OS.
     # CUDA/MPS availability is handled by PyTorch at runtime; CPU is the fallback.
-    if platform.system() in {"Linux", "Windows"} and shutil.which("nvidia-smi"):
+    if use_system_torch:
+        torch_command = None
+    elif platform.system() in {"Linux", "Windows"} and shutil.which("nvidia-smi"):
         torch_command = [str(python), "-m", "pip", "install", "torch", "torchvision",
                          "--index-url", "https://download.pytorch.org/whl/cu128"]
     elif platform.system() in {"Linux", "Windows"}:
@@ -478,12 +531,26 @@ def ensure_realesrgan(repo: str | Path, runtime: str | Path, progress: Progress,
     else:
         # macOS PyTorch wheels provide MPS where supported by the hardware/OS.
         torch_command = [str(python), "-m", "pip", "install", "torch", "torchvision"]
-    _run(torch_command, repo,
-         progress, 30, 65, "Installing PyTorch", cancel_event)
+    if torch_command:
+        _run(torch_command, repo,
+             progress, 30, 65, "Installing PyTorch", cancel_event)
     # BasicSR's sdist declares torch as a setup-time dependency. Disabling build
     # isolation lets it use the already-installed platform-specific PyTorch wheel.
-    _run([str(python), "-m", "pip", "install", "--no-build-isolation", "-r", "requirements.txt", "ffmpeg-python"], repo,
-         progress, 67, 88, "Installing Real-ESRGAN dependencies", cancel_event)
+    dependency_command = [str(python), "-m", "pip", "install", "--no-build-isolation"]
+    torch_constraints = runtime / "system-torch-constraints.txt"
+    if use_system_torch:
+        torch_constraints.write_text(
+            f"torch=={system_torch['torch']}\ntorchvision=={system_torch['torchvision']}\n"
+            f"numpy=={system_torch['numpy']}\n",
+            encoding="utf-8",
+        )
+        dependency_command.extend(["--constraint", str(torch_constraints)])
+    dependency_command.extend(["-r", "requirements.txt", "ffmpeg-python"])
+    try:
+        _run(dependency_command, repo, progress, 67, 88,
+             "Installing Real-ESRGAN dependencies", cancel_event)
+    finally:
+        torch_constraints.unlink(missing_ok=True)
 
     # BasicSR 1.4.x imports a torchvision module removed in newer releases.
     # The public functional API provides the same function and works across both.
