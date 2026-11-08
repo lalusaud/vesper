@@ -67,7 +67,26 @@ ssh -N -L 5174:127.0.0.1:5174 <user>@<server-address>
 
 Then open `http://127.0.0.1:5174` on the Mac. Only the browser UI port is published, and it is bound to loopback on the server. The API remains inside the container, and each container reports its status through a Docker healthcheck on `/api/health`. Stop a profile with `docker compose --profile <cpu|nvidia|spark|spark-ngc> down`; persistent data folders are left in place. Do not run multiple profiles at once because they share the same host port.
 
-The container definitions provide a reproducible deployment path, but actual DGX Spark throughput and every upstream Python dependency combination still need validation on Spark hardware. Do not expose port 5174 directly to an untrusted network; use SSH tunneling or a separately secured reverse proxy.
+The container definitions provide a reproducible deployment path, but actual DGX Spark throughput and every upstream Python dependency combination still need validation on Spark hardware. Do not expose port 5174 directly to an untrusted network; use SSH tunneling, a Tailscale network, or a separately secured reverse proxy.
+
+### Access from other devices over Tailscale
+
+If the server runs Tailscale, a `.env` file beside the Compose file can publish the UI on the tailnet interface and tell the API to accept that origin:
+
+```bash
+# In the project .env file (git-ignored)
+VESPER_UI_BIND=<server-tailscale-name-or-ip>
+VESPER_EXTRA_ORIGINS=http://<server-tailscale-name-or-ip>:5174
+```
+
+`VESPER_UI_BIND` accepts a specific address (the server's own Tailscale IP keeps the rest of the network safe) or `0.0.0.0` to bind every interface. Set `VESPER_EXTRA_ORIGINS` to a comma-separated list matching the URL you will actually open, for example both the MagicDNS name and the numeric IP. Then recreate the container:
+
+```bash
+docker compose --profile spark up -d
+```
+
+Open `http://<server-tailscale-name-or-ip>:5174` from any device in your tailnet. Names resolve through the tailnet's MagicDNS. The app has no login, so every tailnet member can use it (tailnet-ACL-restrict this if needed). The API port itself is never published; remote browser traffic still reaches the API through the container-internal proxy on loopback only.
+
 
 Real-ESRGAN processing checkpoints every 120 frames (about four seconds at 30 fps). If the app or browser service stops unexpectedly, restart it and start the same source, model, scale, and output path again to reuse completed chunks. The browser remembers the pending output path; in the desktop app, keep the same export path to resume. Manually cancelling a job removes its checkpoints.
 

@@ -47,6 +47,19 @@ def test_purge_expired_uploads(monkeypatch,tmp_path):
     monkeypatch.setattr(web_server,"_upload_ttl_seconds",lambda: 0.0)
     assert web_server.purge_expired_uploads()==[]
 
+def test_extra_origins_config(monkeypatch,tmp_path):
+    from upscaler import web_server
+    old_origins=set(web_server.ALLOWED_ORIGINS)
+    old_hosts=set(web_server.ALLOWED_HOSTS)
+    try:
+        monkeypatch.setenv("VESPER_EXTRA_ORIGINS","http://spark-a:5174, http://spark-b:5174 ,")
+        web_server._apply_extra_origins()
+        assert "http://spark-a:5174" in web_server.ALLOWED_ORIGINS
+        assert "spark-b:5174" in web_server.ALLOWED_HOSTS
+    finally:
+        web_server.ALLOWED_ORIGINS.clear(); web_server.ALLOWED_ORIGINS.update(old_origins)
+        web_server.ALLOWED_HOSTS.clear(); web_server.ALLOWED_HOSTS.update(old_hosts)
+
 def test_pipeline_rejects_unsupported_scale(tmp_path):
     class Backend: pass
     with pytest.raises(ValueError,match="Scale"):

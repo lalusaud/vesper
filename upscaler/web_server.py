@@ -56,6 +56,18 @@ def purge_expired_uploads(now: float | None = None) -> list[str]:
     return removed
 
 
+def _apply_extra_origins() -> None:
+    """Extend the allowed Origin/Host lists with configured entries, for example
+    the address a reverse proxy or a tailnet interface publishes the UI on."""
+    raw = os.environ.get("VESPER_EXTRA_ORIGINS", "")
+    for item in raw.split(","):
+        item = item.strip()
+        if not item or item in ALLOWED_ORIGINS:
+            continue
+        ALLOWED_ORIGINS.add(item)
+        ALLOWED_HOSTS.add(item.split("://", 1)[-1])
+
+
 def _inside(path: str | Path, *roots: Path) -> Path:
     resolved = Path(path).expanduser().resolve()
     for root in roots:
@@ -315,6 +327,7 @@ class LoopbackHTTPServer(ThreadingHTTPServer):
 
 def main() -> None:
     host = os.environ.get("VESPER_WEB_HOST", "127.0.0.1")
+    _apply_extra_origins()
     global_server = LoopbackHTTPServer((host, int(os.environ.get("OVE_WEB_PORT", "8765"))), BrowserHandler)
     desktop_bridge._web_server_mode = True
     purged = purge_expired_uploads()

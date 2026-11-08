@@ -12,3 +12,4 @@ models/*.pth
 models/*.download
 engine/
 web-data/
+.env
