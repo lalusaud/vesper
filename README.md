@@ -133,4 +133,8 @@ For a short sample, choose a source with audio and export to MP4. The output is 
 
 ## Licensing
 
-This repository's application code is MIT licensed (see `LICENSE`). FFmpeg is a separate project under LGPL/GPL depending on build configuration; obtain it from your distro and review the applicable build/license terms. Real-ESRGAN code and its model weights have their own license and attribution terms; review the upstream `LICENSE` and any model-specific notices before redistribution or commercial use. PyTorch and CUDA/NVIDIA components have separate licenses. This app does not bundle third-party binaries or weights.
+Vesper's application code is licensed under the Apache License 2.0; see [`LICENSE`](LICENSE).
+
+Vesper downloads the Real-ESRGAN source code and selected model checkpoints from the upstream project when needed. The upstream Real-ESRGAN source is licensed under the [BSD 3-Clause License](https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE). Model checkpoints are separate artifacts: review the upstream release and any model-specific notices before redistributing them or using them in a product. Vesper does not include downloaded checkpoints in this repository.
+
+FFmpeg, PyTorch, PySide6, Electron, React, and other dependencies retain their own licenses and terms. FFmpeg's applicable license can depend on how it was built; Vesper's setup guides use a separately installed FFmpeg rather than shipping an FFmpeg binary.
