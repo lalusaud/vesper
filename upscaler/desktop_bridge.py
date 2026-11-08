@@ -1,0 +1,211 @@
+"""JSON-lines bridge used by the Electron desktop shell."""
+from __future__ import annotations
+
+import base64
+import json
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+from .core.backends import RealESRGANBackend
+from .core.cancellation import ProcessingCancelled
+from .core.engine_setup import DEFAULT_ENGINE_REPO
+from .core.model_catalog import MODELS, MODELS_DIR, download_model, format_size, model_is_downloaded
+from .core.probe import check_compatibility, probe_video
+from .core.pipeline import VideoPipeline
+
+_write_lock = threading.Lock()
+_preview_lock = threading.Lock()
+_event_lock = threading.Lock()
+_event_subscribers: set[queue.Queue] = set()
+_web_server_mode = False
+_active_preview_dir: Path | None = None
+_active_job: dict | None = None
+
+
+def send(message: dict) -> None:
+    if message.get("event"):
+        with _event_lock:
+            subscribers = tuple(_event_subscribers)
+        for subscriber in subscribers:
+            try:
+                subscriber.put_nowait(message)
+            except queue.Full:
+                try:
+                    subscriber.get_nowait()
+                    subscriber.put_nowait(message)
+                except (queue.Empty, queue.Full):
+                    pass
+    if _web_server_mode:
+        return
+    with _write_lock:
+        sys.stdout.write(json.dumps(message, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+
+
+def subscribe_events() -> queue.Queue:
+    subscriber: queue.Queue = queue.Queue(maxsize=128)
+    with _event_lock:
+        _event_subscribers.add(subscriber)
+    return subscriber
+
+
+def unsubscribe_events(subscriber: queue.Queue) -> None:
+    with _event_lock:
+        _event_subscribers.discard(subscriber)
+
+
+def _models() -> list[dict]:
+    return [{"key": model.key, "name": model.name, "description": model.description,
+             "estimatedBytes": model.estimated_bytes, "size": format_size(model.estimated_bytes),
+             "downloaded": model_is_downloaded(model, MODELS_DIR)} for model in MODELS]
+
+
+def _preview(path: Path) -> str | None:
+    if not shutil.which("ffmpeg"):
+        return None
+    result = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", "0", "-i", str(path),
+                             "-frames:v", "1", "-vf", "scale=1000:-2:force_original_aspect_ratio=decrease",
+                             "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1"], capture_output=True, check=False)
+    if result.returncode or not result.stdout:
+        result = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(path), "-frames:v", "1",
+                                 "-vf", "scale=1000:-2:force_original_aspect_ratio=decrease", "-f", "image2pipe",
+                                 "-vcodec", "mjpeg", "pipe:1"], capture_output=True, check=False)
+    if result.returncode or not result.stdout:
+        return None
+    return "data:image/jpeg;base64," + base64.b64encode(result.stdout).decode("ascii")
+
+
+def _engine_repo() -> Path:
+    candidates = [DEFAULT_ENGINE_REPO, Path.home() / "src" / "Real-ESRGAN", Path.home() / "Real-ESRGAN"]
+    return next((path for path in candidates if (path / "inference_realesrgan_video.py").is_file()), DEFAULT_ENGINE_REPO)
+
+
+def _handle(method: str, params: dict):
+    global _active_preview_dir, _active_job
+    if method == "health":
+        checks = check_compatibility()
+        engine = _engine_repo()
+        return {"checks": [{"name": name, "ok": ok, "detail": detail} for name, ok, detail in checks],
+                "models": _models(), "modelsDirectory": str(MODELS_DIR),
+                "engineReady": (engine / "inference_realesrgan_video.py").is_file(),
+                "engineDirectory": str(engine)}
+    if method == "probe_video":
+        path = Path(params["path"]).expanduser()
+        info = probe_video(path)
+        return {"path": str(path), "name": path.name, "width": info.width, "height": info.height,
+                "fps": info.fps, "duration": info.duration, "hasAudio": info.has_audio, "preview": _preview(path)}
+    if method == "preview_frame":
+        index = max(0, int(params["index"]))
+        with _preview_lock:
+            directory = _active_preview_dir
+        frame = directory / f"{index:08d}.jpg" if directory else None
+        if frame and frame.is_file():
+            return {"index": index, "preview": _preview(frame)}
+        return {"index": index, "preview": None}
+    if method == "cancel_process":
+        with _preview_lock:
+            job = _active_job
+            backend = job.get("backend") if job else None
+            if job:
+                job["cancel_event"].set()
+        if backend:
+            backend.cancel()
+        return {"accepted": job is not None}
+    if method == "process_status":
+        with _preview_lock:
+            if not _active_job:
+                return {"active": False}
+            return {"active": True, "source": _active_job["source"], "output": _active_job["output"],
+                    "model": _active_job["model"], "scale": _active_job["scale"],
+                    "percent": _active_job["percent"], "status": _active_job["status"],
+                    "completedFrames": _active_job["completedFrames"], "totalFrames": _active_job["totalFrames"]}
+    if method == "download_model":
+        key = params["key"]
+        model = next((item for item in MODELS if item.key == key), None)
+        if model is None:
+            raise ValueError(f"Unknown model: {key}")
+        def work():
+            try:
+                download_model(model, MODELS_DIR,
+                               lambda percent, status: send({"event": "model_progress", "key": key, "percent": percent, "status": status}))
+                send({"event": "model_downloaded", "key": key, "models": _models()})
+            except Exception as error:
+                send({"event": "model_error", "key": key, "error": str(error)})
+        threading.Thread(target=work, daemon=True).start()
+        return {"started": True}
+    if method == "start_process":
+        params = dict(params)
+        source, output = Path(params["source"]), Path(params["output"])
+        preview_dir = output.parent / f".{output.stem}_live_preview"
+        shutil.rmtree(preview_dir, ignore_errors=True)
+        job = {"cancel_event": threading.Event(), "backend": None, "source": str(source), "output": str(output),
+               "model": params["model"], "scale": int(params["scale"]), "percent": 0,
+               "status": "Starting enhancement…", "completedFrames": 0, "totalFrames": 0}
+        with _preview_lock:
+            _active_preview_dir = preview_dir
+            _active_job = job
+        def work():
+            try:
+                model_key, scale = params["model"], int(params["scale"])
+                backend = RealESRGANBackend(_engine_repo(), model_name=model_key)
+                with _preview_lock:
+                    job["backend"] = backend
+                if job["cancel_event"].is_set():
+                    backend.cancel()
+
+                def report_progress(percent: int, status: str) -> None:
+                    with _preview_lock:
+                        job["percent"] = percent
+                        job["status"] = status
+                    send({"event": "process_progress", "percent": percent, "status": status})
+                    if "inference" in status:
+                        match = re.search(r"\b(\d+)\s*/\s*(\d+)\b", status)
+                        if match:
+                            with _preview_lock:
+                                job["completedFrames"] = int(match.group(1))
+                                job["totalFrames"] = int(match.group(2))
+                            send({"event": "process_frames", "completed": int(match.group(1)), "total": int(match.group(2))})
+
+                backend.prepare(report_progress)
+                def preview_ready(frame_path: Path) -> None:
+                    preview = _preview(frame_path)
+                    if preview:
+                        send({"event": "process_preview", "preview": preview})
+                VideoPipeline(backend).process(source, output, scale,
+                    report_progress,
+                    preview=preview_ready, cancel_event=job["cancel_event"])
+                send({"event": "process_done", "output": str(output), "preview": _preview(output)})
+            except ProcessingCancelled:
+                output.unlink(missing_ok=True)
+                send({"event": "process_cancelled"})
+            except Exception as error:
+                send({"event": "process_error", "error": str(error)})
+            finally:
+                shutil.rmtree(preview_dir, ignore_errors=True)
+                with _preview_lock:
+                    if _active_job is job:
+                        _active_job = None
+                        _active_preview_dir = None
+        threading.Thread(target=work, daemon=True).start()
+        return {"started": True}
+    raise ValueError(f"Unknown request: {method}")
+
+
+def main() -> None:
+    for line in sys.stdin:
+        request = None
+        try:
+            request = json.loads(line)
+            result = _handle(request["method"], request.get("params", {}))
+            send({"id": request["id"], "result": result})
+        except Exception as error:
+            send({"id": request.get("id") if request else None, "error": str(error)})
+
+
+if __name__ == "__main__":
+    main()

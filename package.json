@@ -1,0 +1,27 @@
+{
+  "name": "vesper-desktop",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Cross-platform local video enhancement desktop app",
+  "main": "desktop/main.cjs",
+  "scripts": {
+    "dev": "node scripts/launch-electron.cjs",
+    "web": "node scripts/launch-web.cjs",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "desktop": "electron ."
+  },
+  "dependencies": {
+    "electron": "^44.9.3",
+    "lucide-react": "^0.577.0",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^6.0.3",
+    "typescript": "^6.0.3",
+    "vite": "^8.3.4"
+  }
+}

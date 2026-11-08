@@ -1,0 +1,497 @@
+"""First-run bootstrap for an isolated Real-ESRGAN runtime."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+import zipfile
+from collections import deque
+from typing import Callable
+from threading import Event, Thread
+from .cancellation import ProcessingCancelled
+
+Progress = Callable[[int, str], None]
+ENGINE_ARCHIVE = "https://codeload.github.com/xinntao/Real-ESRGAN/zip/refs/heads/master"
+PROJECT_DIR = Path(__file__).resolve().parents[2]
+ENGINE_DIR = PROJECT_DIR / "engine"
+DEFAULT_ENGINE_REPO = ENGINE_DIR / "Real-ESRGAN"
+DEFAULT_ENGINE_RUNTIME = ENGINE_DIR / "runtime"
+
+_CHECKPOINT_RUNNER_HELPER = r'''
+def _ove_write_preview(args, frame, frame_index):
+    preview_frame = getattr(args, 'preview_frame', None)
+    if preview_frame and frame_index == 0:
+        cv2.imwrite(preview_frame, frame)
+    preview_dir = getattr(args, 'preview_frames_dir', None)
+    if preview_dir:
+        os.makedirs(preview_dir, exist_ok=True)
+        frame_height, frame_width = frame.shape[:2]
+        preview_width = min(640, frame_width)
+        preview_height = max(1, round(frame_height * preview_width / frame_width))
+        preview = cv2.resize(frame, (preview_width, preview_height), interpolation=cv2.INTER_AREA)
+        cv2.imwrite(os.path.join(preview_dir, f'{frame_index:08d}.jpg'), preview,
+                    [cv2.IMWRITE_JPEG_QUALITY, 72])
+
+
+def _ove_checkpointed_video(args, reader, upsampler, face_enhancer, device,
+                            height, width, fps, video_save_path):
+    checkpoint_dir = os.path.abspath(args.checkpoint_dir)
+    os.makedirs(checkpoint_dir, exist_ok=True)
+    total_frames = len(reader)
+    chunk_frames = max(1, int(args.checkpoint_chunk_frames))
+    chunk_count = (total_frames + chunk_frames - 1) // chunk_frames
+
+    for stale in glob.glob(os.path.join(checkpoint_dir, '*.part.mp4')):
+        try:
+            os.remove(stale)
+        except OSError:
+            pass
+
+    completed_chunks = set()
+    for chunk_index in range(chunk_count):
+        path = os.path.join(checkpoint_dir, f'{chunk_index:08d}.mp4')
+        if not os.path.isfile(path) or os.path.getsize(path) == 0:
+            continue
+        expected = min(chunk_frames, total_frames - chunk_index * chunk_frames)
+        cap = cv2.VideoCapture(path)
+        frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) if cap.isOpened() else 0
+        cap.release()
+        if frame_count == expected:
+            completed_chunks.add(chunk_index)
+        else:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    completed_frame_count = sum(
+        min(chunk_frames, total_frames - index * chunk_frames) for index in completed_chunks)
+    print(f'Resuming inference: {completed_frame_count}/{total_frames} frames already checkpointed', flush=True)
+    pbar = tqdm(total=total_frames, unit='frame', desc='inference')
+    current_chunk = -1
+    chunk_cap = None
+    writer = None
+    frame_index = 0
+    try:
+        while True:
+            img = reader.get_frame()
+            if img is None:
+                break
+            chunk_index = frame_index // chunk_frames
+            if chunk_index != current_chunk:
+                if chunk_cap is not None:
+                    chunk_cap.release()
+                    chunk_cap = None
+                current_chunk = chunk_index
+                chunk_path = os.path.join(checkpoint_dir, f'{chunk_index:08d}.mp4')
+                if chunk_index in completed_chunks:
+                    chunk_cap = cv2.VideoCapture(chunk_path)
+                    if not chunk_cap.isOpened():
+                        raise RuntimeError(f'Could not reopen completed checkpoint {chunk_path}')
+                else:
+                    part_path = os.path.join(checkpoint_dir, f'{chunk_index:08d}.part.mp4')
+                    writer = Writer(args, None, height, width, part_path, fps)
+
+            if chunk_index in completed_chunks:
+                ok, output = chunk_cap.read()
+                if not ok:
+                    raise RuntimeError(f'Checkpoint chunk {chunk_index + 1} ended before its expected frame count')
+            else:
+                try:
+                    if face_enhancer:
+                        _, _, output = face_enhancer.enhance(img, has_aligned=False,
+                                                           only_center_face=False, paste_back=True)
+                    else:
+                        output, _ = upsampler.enhance(img, outscale=args.outscale)
+                except RuntimeError as error:
+                    raise RuntimeError(f'Upscaling frame {frame_index + 1} failed: {error}') from error
+                writer.write_frame(output)
+
+            _ove_write_preview(args, output, frame_index)
+            if device is not None and getattr(device, 'type', None) == 'cuda':
+                torch.cuda.synchronize(device)
+            pbar.update(1)
+            frame_index += 1
+
+            chunk_finished = frame_index % chunk_frames == 0 or frame_index == total_frames
+            if chunk_finished:
+                if writer is not None:
+                    writer.close()
+                    return_code = getattr(writer.stream_writer, 'returncode', 0)
+                    writer = None
+                    if return_code:
+                        raise RuntimeError(f'FFmpeg failed while writing checkpoint chunk {chunk_index + 1}')
+                    part_path = os.path.join(checkpoint_dir, f'{chunk_index:08d}.part.mp4')
+                    chunk_path = os.path.join(checkpoint_dir, f'{chunk_index:08d}.mp4')
+                    if not os.path.isfile(part_path) or os.path.getsize(part_path) == 0:
+                        raise RuntimeError(f'FFmpeg did not create checkpoint chunk {chunk_index + 1}')
+                    os.replace(part_path, chunk_path)
+                    completed_chunks.add(chunk_index)
+                print(f'inference: {frame_index}/{total_frames} frames checkpointed', flush=True)
+
+        if frame_index != total_frames:
+            raise RuntimeError(f'Video decoder returned {frame_index} of {total_frames} expected frames')
+    finally:
+        if chunk_cap is not None:
+            chunk_cap.release()
+        if writer is not None:
+            try:
+                writer.close()
+            except Exception:
+                pass
+        try:
+            reader.close()
+        except Exception:
+            pass
+        pbar.close()
+
+    list_path = os.path.join(checkpoint_dir, 'concat.txt')
+    with open(list_path, 'w', encoding='utf-8') as playlist:
+        for chunk_index in range(chunk_count):
+            chunk_path = os.path.abspath(os.path.join(checkpoint_dir, f'{chunk_index:08d}.mp4'))
+            escaped = chunk_path.replace('\\', '/').replace("'", "'\\''")
+            playlist.write(f"file '{escaped}'\n")
+    partial_video = video_save_path + '.partial.mp4'
+    try:
+        os.remove(partial_video)
+    except FileNotFoundError:
+        pass
+    result = subprocess.run([args.ffmpeg_bin, '-hide_banner', '-loglevel', 'error', '-y',
+                             '-f', 'concat', '-safe', '0', '-i', list_path,
+                             '-c', 'copy', '-movflags', '+faststart', partial_video],
+                            capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise RuntimeError('Could not assemble checkpoint chunks: ' + (result.stderr or result.stdout)[-2000:])
+    os.replace(partial_video, video_save_path)
+    print('Checkpoint chunks assembled', flush=True)
+'''
+
+
+def _python_in(runtime: Path) -> Path:
+    return runtime / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def _python_version(command: list[str]) -> tuple[int, int] | None:
+    try:
+        result = subprocess.run(command + ["-c", "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"],
+                                capture_output=True, text=True, check=False, timeout=10)
+        if result.returncode == 0:
+            major, minor = result.stdout.strip().split(".", 1)
+            return int(major), int(minor)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        pass
+    return None
+
+
+def _supported_engine_python() -> list[str] | None:
+    """BasicSR's legacy setup requires Python 3.10–3.12 (3.13+ breaks version discovery)."""
+    candidates: list[list[str]] = []
+    if os.name == "nt":
+        launcher = shutil.which("py")
+        if launcher:
+            candidates.extend([[launcher, f"-3.{minor}"] for minor in (12, 11, 10)])
+    for minor in (12, 11, 10):
+        executable = shutil.which(f"python3.{minor}")
+        if executable:
+            candidates.append([executable])
+        if platform.system() == "Darwin":
+            for prefix in (Path("/opt/homebrew"), Path("/usr/local")):
+                versioned = prefix / "opt" / f"python@3.{minor}" / "bin" / f"python3.{minor}"
+                if versioned.is_file():
+                    candidates.append([str(versioned)])
+    current = [sys.executable]
+    if current not in candidates:
+        candidates.append(current)
+    for command in candidates:
+        version = _python_version(command)
+        if version and version[0] == 3 and 10 <= version[1] <= 12:
+            return command
+    return None
+
+
+def _extract_engine(archive: Path, target: Path) -> None:
+    prefix = "Real-ESRGAN-master/"
+    target.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(archive) as bundle:
+        for member in bundle.infolist():
+            if not member.filename.startswith(prefix):
+                continue
+            relative = Path(member.filename[len(prefix):])
+            if not relative.parts or relative.is_absolute() or ".." in relative.parts:
+                continue
+            destination = target / relative
+            if member.is_dir():
+                destination.mkdir(parents=True, exist_ok=True)
+                continue
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with bundle.open(member) as src, destination.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+
+
+def _ensure_realesrgan_version(repo: Path) -> None:
+    """The upstream source archive omits version.py because its setup.py normally generates it."""
+    version_file = repo / "realesrgan" / "version.py"
+    source_version = repo / "VERSION"
+    if version_file.is_file() or not source_version.is_file():
+        return
+    version = source_version.read_text(encoding="utf-8").strip()
+    parts = tuple(int(part) if part.isdigit() else part for part in version.split("."))
+    version_file.write_text(
+        f"# Generated by Vesper engine setup.\n"
+        f"__version__ = {version!r}\n"
+        "__gitsha__ = 'unknown'\n"
+        f"version_info = {parts!r}\n",
+        encoding="utf-8",
+    )
+
+
+def _run(command: list[str], cwd: Path, progress: Progress, start: int, end: int, label: str,
+         cancel_event: Event | None = None) -> None:
+    if cancel_event and cancel_event.is_set():
+        raise ProcessingCancelled("Processing cancelled by user")
+    progress(start, label)
+    env = os.environ.copy()
+    env["PYTHONUNBUFFERED"] = "1"
+    process = subprocess.Popen(command, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, bufsize=1)
+
+    def watch_cancel() -> None:
+        if cancel_event is None:
+            return
+        while process.poll() is None:
+            if cancel_event.wait(0.15):
+                if process.poll() is None:
+                    process.terminate()
+                return
+
+    watcher = Thread(target=watch_cancel, daemon=True)
+    watcher.start()
+    assert process.stdout
+    recent_output = deque(maxlen=18)
+    for line in process.stdout:
+        stripped = line.strip()
+        if stripped:
+            recent_output.append(stripped[-240:])
+            progress(start, stripped[-180:])
+    code = process.wait()
+    watcher.join(timeout=0.25)
+    if cancel_event and cancel_event.is_set():
+        raise ProcessingCancelled("Processing cancelled by user")
+    if code:
+        details = "\n".join(recent_output) or "(installer returned no output)"
+        raise RuntimeError(f"{label} failed (exit {code}). Recent installer output:\n{details}")
+    progress(end, f"{label} complete")
+
+
+def _runtime_import_error(python: Path, repo: Path) -> str | None:
+    if not python.is_file():
+        return f"Engine Python was not created: {python}"
+    env = os.environ.copy()
+    existing_path = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = str(repo) + (os.pathsep + existing_path if existing_path else "")
+    result = subprocess.run(
+        [str(python), "-c", "import torch, cv2, ffmpeg; from basicsr.archs.rrdbnet_arch import RRDBNet; from basicsr.utils.download_util import load_file_from_url; from realesrgan import RealESRGANer; from realesrgan.archs.srvgg_arch import SRVGGNetCompact"],
+        capture_output=True, text=True, env=env,
+    )
+    return None if result.returncode == 0 else (result.stderr or result.stdout or "Unknown import error")[-2400:]
+
+
+def _patch_basicsr_torchvision_import(python: Path) -> bool:
+    """Adapt BasicSR 1.4.x to torchvision versions that removed functional_tensor."""
+    result = subprocess.run(
+        [str(python), "-c", "import sysconfig; print(sysconfig.get_paths()['purelib'])"],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode:
+        return False
+    source = Path(result.stdout.strip()) / "basicsr" / "data" / "degradations.py"
+    if not source.is_file():
+        return False
+    text = source.read_text(encoding="utf-8")
+    outdated = "from torchvision.transforms.functional_tensor import rgb_to_grayscale"
+    compatible = "from torchvision.transforms.functional import rgb_to_grayscale"
+    if outdated not in text:
+        return False
+    source.write_text(text.replace(outdated, compatible), encoding="utf-8")
+    return True
+
+
+def _runtime_works(python: Path, repo: Path) -> bool:
+    return _runtime_import_error(python, repo) is None
+
+
+def _write_platform_video_runner(repo: Path, runtime: Path) -> Path:
+    """Create a private runner with CPU/MPS support without modifying upstream files."""
+    upstream = repo / "inference_realesrgan_video.py"
+    text = upstream.read_text(encoding="utf-8")
+    text = text.replace(
+        "num_process = num_gpus * args.num_process_per_gpu",
+        "num_process = max(1, num_gpus * args.num_process_per_gpu)\n    if getattr(args, 'preview_frames_dir', None) or getattr(args, 'checkpoint_dir', None):\n        num_process = 1",
+    )
+    old_single_gpu = """if num_process == 1:
+        inference_video(args, video_save_path)
+        return"""
+    new_single_device = """if num_process == 1:
+        if num_gpus > 0:
+            device = torch.device('cuda:0')
+        elif hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
+            device = torch.device('mps')
+        else:
+            device = torch.device('cpu')
+        inference_video(args, video_save_path, device=device)
+        return"""
+    text = text.replace(old_single_gpu, new_single_device)
+    text = text.replace(
+        "torch.cuda.synchronize(device)",
+        "if device is not None and getattr(device, 'type', None) == 'cuda':\n            torch.cuda.synchronize(device)",
+    )
+    text = text.replace(
+        "half=not args.fp32,",
+        "half=(device is not None and device.type == 'cuda' and not args.fp32),",
+    )
+    if "num_process = max(1, num_gpus * args.num_process_per_gpu)" not in text:
+        raise RuntimeError("The upstream video script has changed; automatic cross-platform setup cannot adapt it safely")
+    if "inference_video(args, video_save_path, device=device)" not in text:
+        raise RuntimeError("Could not prepare the upstream script for CPU/MPS inference")
+    if "getattr(device, 'type', None) == 'cuda'" not in text:
+        raise RuntimeError("Could not prepare CUDA synchronization for CPU/MPS inference")
+    if "device.type == 'cuda' and not args.fp32" not in text:
+        raise RuntimeError("Could not configure safe precision for CPU/MPS inference")
+    preview_argument = "    parser.add_argument('--preview_frame', type=str, default=None)"
+    preview_anchor = "    parser.add_argument('--num_process_per_gpu', type=int, default=1)"
+    if preview_anchor not in text:
+        raise RuntimeError("Could not add the live preview option to the upstream video runner")
+    text = text.replace(preview_anchor, preview_anchor + "\n" + preview_argument + "\n    parser.add_argument('--preview_frames_dir', type=str, default=None)\n    parser.add_argument('--checkpoint_dir', type=str, default=None)\n    parser.add_argument('--checkpoint_chunk_frames', type=int, default=120)")
+    writer_anchor = "    writer = Writer(args, audio, height, width, video_save_path, fps)"
+    checkpoint_call = """    if getattr(args, 'checkpoint_dir', None):
+        return _ove_checkpointed_video(args, reader, upsampler, face_enhancer, device,
+                                       height, width, fps, video_save_path)
+    writer = Writer(args, audio, height, width, video_save_path, fps)"""
+    if writer_anchor not in text:
+        raise RuntimeError("Could not add checkpointed video processing")
+    text = text.replace(writer_anchor, checkpoint_call, 1)
+    frame_loop_anchor = "    pbar = tqdm(total=len(reader), unit='frame', desc='inference')"
+    frame_loop_setup = """    preview_frames_dir = getattr(args, 'preview_frames_dir', None)
+    if preview_frames_dir:
+        os.makedirs(preview_frames_dir, exist_ok=True)
+    preview_index = 0
+    pbar = tqdm(total=len(reader), unit='frame', desc='inference')"""
+    if frame_loop_anchor not in text:
+        raise RuntimeError("Could not prepare completed-frame preview output")
+    text = text.replace(frame_loop_anchor, frame_loop_setup)
+    preview_anchor = "            writer.write_frame(output)"
+    preview_write = """            writer.write_frame(output)
+            preview_frame = getattr(args, 'preview_frame', None)
+            if preview_frame and not os.path.exists(preview_frame):
+                cv2.imwrite(preview_frame, output)
+            if preview_frames_dir:
+                frame_height, frame_width = output.shape[:2]
+                preview_width = min(640, frame_width)
+                preview_height = max(1, round(frame_height * preview_width / frame_width))
+                preview_image = cv2.resize(output, (preview_width, preview_height), interpolation=cv2.INTER_AREA)
+                preview_path = os.path.join(preview_frames_dir, f'{preview_index:08d}.jpg')
+                cv2.imwrite(preview_path, preview_image, [cv2.IMWRITE_JPEG_QUALITY, 72])
+                preview_index += 1"""
+    if preview_anchor not in text:
+        raise RuntimeError("Could not add first-frame preview output to the upstream video runner")
+    text = text.replace(preview_anchor, preview_write)
+    main_anchor = "def main():"
+    if main_anchor not in text:
+        raise RuntimeError("Could not insert checkpointed video processing")
+    text = text.replace(main_anchor, _CHECKPOINT_RUNNER_HELPER + "\n\n" + main_anchor, 1)
+    runtime.mkdir(parents=True, exist_ok=True)
+    patched = runtime / "inference_realesrgan_video.py"
+    patched.write_text(text, encoding="utf-8")
+    return patched
+
+
+def ensure_realesrgan(repo: str | Path, runtime: str | Path, progress: Progress,
+                      cancel_event: Event | None = None) -> Path:
+    """Download upstream source if absent and provision dependencies in a private venv."""
+    repo = Path(repo).expanduser().resolve()
+    runtime = Path(runtime).expanduser().resolve()
+    runtime.parent.mkdir(parents=True, exist_ok=True)
+    if cancel_event and cancel_event.is_set():
+        raise ProcessingCancelled("Processing cancelled by user")
+
+    if not (repo / "inference_realesrgan_video.py").is_file():
+        progress(2, "Downloading Real-ESRGAN source…")
+        repo.parent.mkdir(parents=True, exist_ok=True)
+        if repo.exists() and any(repo.iterdir()):
+            raise RuntimeError(f"Engine target folder already exists and is not a Real-ESRGAN checkout: {repo}")
+        with tempfile.TemporaryDirectory(prefix="ove-engine-") as temp_dir:
+            archive = Path(temp_dir) / "realesrgan.zip"
+            request = urllib.request.Request(ENGINE_ARCHIVE, headers={"User-Agent": "OpenVideoEnhancer/0.1"})
+            with urllib.request.urlopen(request, timeout=60) as response, archive.open("wb") as out:
+                shutil.copyfileobj(response, out)
+            if not zipfile.is_zipfile(archive):
+                raise RuntimeError("The Real-ESRGAN source download was not a valid ZIP archive")
+            _extract_engine(archive, repo)
+        if not (repo / "inference_realesrgan_video.py").is_file():
+            raise RuntimeError("Real-ESRGAN source download did not contain the video inference script")
+        progress(14, "Real-ESRGAN source ready")
+
+    _ensure_realesrgan_version(repo)
+
+    python = _python_in(runtime)
+    runtime_version = _python_version([str(python)]) if python.is_file() else None
+    if runtime_version and runtime_version[0] == 3 and 10 <= runtime_version[1] <= 12:
+        _patch_basicsr_torchvision_import(python)
+        if _runtime_works(python, repo):
+            _write_platform_video_runner(repo, runtime)
+            progress(25, "Real-ESRGAN runtime is ready")
+            return python
+    else:
+        python = None
+
+    if python is None or not python.is_file():
+        base_python = _supported_engine_python()
+        if base_python is None:
+            raise RuntimeError(
+                "Real-ESRGAN's BasicSR dependency currently requires Python 3.10–3.12. "
+                "No compatible interpreter was found. Install Python 3.12, then choose Start Processing again. "
+                "On macOS, run: brew install python@3.12"
+            )
+        progress(18, f"Creating the isolated AI environment with Python {'.'.join(map(str, _python_version(base_python)))}…")
+        runtime.parent.mkdir(parents=True, exist_ok=True)
+        create = subprocess.run(base_python + ["-m", "venv", "--clear", str(runtime)],
+                                 capture_output=True, text=True, check=False)
+        if create.returncode:
+            raise RuntimeError("Could not create the compatible AI environment:\n" + (create.stderr or create.stdout)[-1800:])
+        python = _python_in(runtime)
+
+    _run([str(python), "-m", "pip", "install", "--upgrade", "pip", "setuptools<82", "wheel", "cython", "numpy"], repo,
+         progress, 20, 28, "Preparing Python build tools", cancel_event)
+    # The official PyTorch pip wheels select the platform build for the active OS.
+    # CUDA/MPS availability is handled by PyTorch at runtime; CPU is the fallback.
+    if platform.system() in {"Linux", "Windows"} and shutil.which("nvidia-smi"):
+        torch_command = [str(python), "-m", "pip", "install", "torch", "torchvision",
+                         "--index-url", "https://download.pytorch.org/whl/cu128"]
+    elif platform.system() in {"Linux", "Windows"}:
+        torch_command = [str(python), "-m", "pip", "install", "torch", "torchvision",
+                         "--index-url", "https://download.pytorch.org/whl/cpu"]
+    else:
+        # macOS PyTorch wheels provide MPS where supported by the hardware/OS.
+        torch_command = [str(python), "-m", "pip", "install", "torch", "torchvision"]
+    _run(torch_command, repo,
+         progress, 30, 65, "Installing PyTorch", cancel_event)
+    # BasicSR's sdist declares torch as a setup-time dependency. Disabling build
+    # isolation lets it use the already-installed platform-specific PyTorch wheel.
+    _run([str(python), "-m", "pip", "install", "--no-build-isolation", "-r", "requirements.txt", "ffmpeg-python"], repo,
+         progress, 67, 88, "Installing Real-ESRGAN dependencies", cancel_event)
+
+    # BasicSR 1.4.x imports a torchvision module removed in newer releases.
+    # The public functional API provides the same function and works across both.
+    _patch_basicsr_torchvision_import(python)
+    import_error = _runtime_import_error(python, repo)
+    if import_error:
+        raise RuntimeError("Engine dependencies installed, but Real-ESRGAN imports failed:\n" + import_error)
+    progress(93, "Preparing cross-platform inference runner")
+    _write_platform_video_runner(repo, runtime)
+    progress(99, "Real-ESRGAN is ready")
+    return python
