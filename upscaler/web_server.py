@@ -22,6 +22,7 @@ MEDIA_FILES: dict[str, Path] = {}
 VIDEO_EXTENSIONS = {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi"}
 ALLOWED_HOSTS = {"127.0.0.1:8765", "localhost:8765", "127.0.0.1:5173", "localhost:5173", "127.0.0.1:5174", "localhost:5174"}
 ALLOWED_ORIGINS = {"http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:5174", "http://localhost:5174", "http://127.0.0.1:8765", "http://localhost:8765"}
+LOOPBACK_CLIENTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
 
 
 def _inside(path: str | Path, *roots: Path) -> Path:
@@ -52,6 +53,12 @@ class BrowserHandler(BaseHTTPRequestHandler):
         print("[browser] " + format % args)
 
     def _check_local_request(self) -> bool:
+        # Header checks alone cannot stop non-browser LAN clients when the port
+        # is reachable remotely (for example VESPER_WEB_HOST=0.0.0.0 in Docker);
+        # peer address validation keeps the service local-only.
+        if self.client_address[0] not in LOOPBACK_CLIENTS:
+            self.send_error(403, "Browser service accepts loopback connections only.")
+            return False
         if self.headers.get("Host", "") not in ALLOWED_HOSTS:
             self.send_error(403, "Browser service accepts loopback requests only.")
             return False

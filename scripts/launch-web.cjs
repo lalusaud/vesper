@@ -22,6 +22,7 @@ async function waitFor(url, processRef, label) {
 
 async function main() {
   const webHost = process.env.VESPER_WEB_HOST || '127.0.0.1';
+  const backendPort = process.env.OVE_WEB_PORT || '8765';
   const pythonCommand = fs.existsSync(python) ? python : (process.platform === 'win32' ? 'python' : 'python3');
   const backend = spawn(pythonCommand, ['-u', '-m', 'upscaler.web_server'], {
     cwd: root, stdio: 'inherit', env: { ...process.env, PYTHONUNBUFFERED: '1' },
@@ -42,7 +43,7 @@ async function main() {
   });
 
   try {
-    await waitFor('http://127.0.0.1:8765/api/health', backend, 'Browser backend');
+    await waitFor(`http://127.0.0.1:${backendPort}/api/health`, backend, 'Browser backend');
     await waitFor('http://127.0.0.1:5174', vite, 'Vite');
     console.log('\nVesper is available at http://127.0.0.1:5174\n');
   } catch (error) {

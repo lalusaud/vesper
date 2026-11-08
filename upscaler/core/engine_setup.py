@@ -17,7 +17,12 @@ from threading import Event, Thread
 from .cancellation import ProcessingCancelled
 
 Progress = Callable[[int, str], None]
-ENGINE_ARCHIVE = "https://codeload.github.com/xinntao/Real-ESRGAN/zip/refs/heads/master"
+# Pin the upstream checkout so first-run setup stays reproducible; the master
+# branch can change at any time and break the scripted patches below. Override
+# with VESPER_ENGINE_REF (tag, branch, or commit SHA) if a different snapshot is needed.
+ENGINE_REPOSITORY = "xinntao/Real-ESRGAN"
+ENGINE_REF = os.environ.get("VESPER_ENGINE_REF", "a4abfb2979a7bbff3f69f58f58ae324608821e27")
+ENGINE_ARCHIVE = f"https://codeload.github.com/{ENGINE_REPOSITORY}/zip/{ENGINE_REF}"
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 ENGINE_DIR = PROJECT_DIR / "engine"
 DEFAULT_ENGINE_REPO = ENGINE_DIR / "Real-ESRGAN"
@@ -216,9 +221,11 @@ def _supported_engine_python() -> list[str] | None:
 
 
 def _extract_engine(archive: Path, target: Path) -> None:
-    prefix = "Real-ESRGAN-master/"
     target.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(archive) as bundle:
+        # The archive's top folder depends on the downloaded ref (master, a tag, or a SHA).
+        first = bundle.infolist()[0].filename if bundle.infolist() else ""
+        prefix = first.split("/", 1)[0] + "/"
         for member in bundle.infolist():
             if not member.filename.startswith(prefix):
                 continue

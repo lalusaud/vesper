@@ -27,7 +27,12 @@ def probe_video(path: str | Path, ffprobe: str = "ffprobe") -> VideoInfo:
         raise ValueError("Input has no video stream")
     rate = video.get("avg_frame_rate", "0/1")
     a, _, b = rate.partition("/")
-    fps = float(a) / float(b or 1)
+    try:
+        numerator = float(a)
+        denominator = float(b) if b else 1.0
+    except ValueError:
+        numerator, denominator = 0.0, 1.0
+    fps = numerator / denominator if denominator else 0.0
     duration = float(video.get("duration") or data.get("format", {}).get("duration") or 0)
     return VideoInfo(int(video["width"]), int(video["height"]), fps, duration,
                      any(s.get("codec_type") == "audio" for s in data.get("streams", [])))

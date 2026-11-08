@@ -26,9 +26,32 @@ def _run_mux(command: list[str], cancel_event: Event | None) -> subprocess.Compl
                 raise ProcessingCancelled("Processing cancelled by user")
     return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
+
 class VideoPipeline:
     def __init__(self, backend: VideoBackend, ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe"):
         self.backend, self.ffmpeg, self.ffprobe = backend, ffmpeg, ffprobe
+
+    def _mux(self, input_args: list[str], video_codec_args: list[str], source: Path,
+             partial_output: Path, cancel_event: Event | None) -> None:
+        """Encode/mux the enhanced video, falling back from audio stream copy to AAC
+        when the source audio codec is not compatible with the MP4 container."""
+        audio_variants = (["-c:a", "copy"], ["-c:a", "aac", "-b:a", "192k"])
+        last_error = ""
+        for index, audio_args in enumerate(audio_variants):
+            command = [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", *input_args,
+                       "-i", str(source), "-map", "0:v:0", "-map", "1:a?",
+                       *video_codec_args, *audio_args, "-shortest", "-movflags", "+faststart",
+                       str(partial_output)]
+            result = _run_mux(command, cancel_event)
+            if cancel_event and cancel_event.is_set():
+                raise ProcessingCancelled("Processing cancelled by user")
+            if not result.returncode:
+                return
+            partial_output.unlink(missing_ok=True)
+            attempted = "audio stream copy" if index == 0 else "audio AAC re-encode"
+            last_error = f"Attempted {attempted}: " + (result.stderr or result.stdout)[-2000:]
+        raise RuntimeError("FFmpeg audio mux failed: " + last_error)
+
     def process(self, source: Path, output: Path, scale: int, progress: Progress,
                 preview: Preview | None = None, cancel_event: Event | None = None) -> Path:
         if cancel_event and cancel_event.is_set(): raise ProcessingCancelled("Processing cancelled by user")
@@ -76,33 +99,30 @@ class VideoPipeline:
             # Real-ESRGAN video inference writes an MP4 directly; consume that movie when present.
             backend_video = next(iter(sorted(work.glob("*.mp4"))), None)
             if backend_video:
-                mux = [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-i", str(backend_video), "-i", str(source),
-                       "-map", "0:v:0", "-map", "1:a?", "-c:v", "copy", "-c:a", "copy",
-                       "-shortest", "-movflags", "+faststart", str(partial_output)]
-                r = _run_mux(mux, cancel_event)
-                if r.returncode: raise RuntimeError("FFmpeg audio mux failed: " + r.stderr[-2000:])
-                if cancel_event and cancel_event.is_set(): raise ProcessingCancelled("Processing cancelled by user")
+                self._mux(["-i", str(backend_video)], ["-c:v", "copy"], source, partial_output, cancel_event)
                 os.replace(partial_output, output)
                 progress(100, "Export complete")
                 completed = True
                 return output
+            # Some backends emit image sequences. Clean any stale normalization folder from a
+            # previous run first so its files are never picked up or double-counted by the globs.
+            normalized = work / "normalized"
+            shutil.rmtree(normalized, ignore_errors=True)
             frames = sorted(work.glob("**/*upscaled*.png")) + sorted(work.glob("**/*upscaled*.jpg"))
             if not frames:
                 # Accept backends that emit plain numbered frames.
                 frames = sorted(work.glob("**/*.png")) + sorted(work.glob("**/*.jpg"))
             if not frames: raise RuntimeError("Backend completed without producing frames")
-            # Some backends emit image sequences. Ensure their numbering is contiguous.
-            normalized = work / "normalized"
+            # Ensure the fallback numbering is contiguous across mixed extensions.
+            frames = sorted(set(frames), key=lambda frame: frame.name)
             normalized.mkdir()
             for idx, frame in enumerate(frames):
                 if cancel_event and cancel_event.is_set(): raise ProcessingCancelled("Processing cancelled by user")
                 shutil.copy2(frame, normalized / f"frame{idx:08d}{frame.suffix.lower()}")
             ext = frames[0].suffix.lower()
-            mux = [self.ffmpeg, "-hide_banner", "-loglevel", "error", "-y", "-framerate", f"{info.fps:.8f}", "-i", str(normalized / f"frame%08d{ext}"),
-                   "-i", str(source), "-map", "0:v:0", "-map", "1:a?", "-c:v", "libx264", "-preset", "medium",
-                   "-crf", "18", "-pix_fmt", "yuv420p", "-c:a", "copy", "-shortest", "-movflags", "+faststart", str(partial_output)]
-            r = _run_mux(mux, cancel_event)
-            if r.returncode: raise RuntimeError("FFmpeg encode/mux failed: " + r.stderr[-2000:])
+            self._mux(["-framerate", f"{info.fps:.8f}", "-i", str(normalized / f"frame%08d{ext}")],
+                      ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"],
+                      source, partial_output, cancel_event)
             if cancel_event and cancel_event.is_set(): raise ProcessingCancelled("Processing cancelled by user")
             os.replace(partial_output, output)
             progress(100, "Export complete")

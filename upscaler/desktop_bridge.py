@@ -140,6 +140,9 @@ def _handle(method: str, params: dict):
         return {"started": True}
     if method == "start_process":
         params = dict(params)
+        with _preview_lock:
+            if _active_job is not None:
+                raise RuntimeError("A video is already being processed. Wait for it to finish or cancel it before starting another job.")
         source, output = Path(params["source"]), Path(params["output"])
         preview_dir = output.parent / f".{output.stem}_live_preview"
         shutil.rmtree(preview_dir, ignore_errors=True)

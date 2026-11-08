@@ -1,6 +1,6 @@
+ARG BASE_IMAGE=node:22-bookworm-slim
 FROM node:22-bookworm-slim AS node-runtime
 
-ARG BASE_IMAGE=node:22-bookworm-slim
 FROM ${BASE_IMAGE}
 
 ARG INSTALL_PYTHON=1
