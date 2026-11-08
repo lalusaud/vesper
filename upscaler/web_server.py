@@ -47,7 +47,7 @@ def _register_media(path: str | Path) -> tuple[str, Path]:
 
 
 class BrowserHandler(BaseHTTPRequestHandler):
-    server_version = "OpenVideoEnhancerBrowser/1.0"
+    server_version = "VesperBrowser/1.0"
 
     def log_message(self, format: str, *args) -> None:
         print("[browser] " + format % args)

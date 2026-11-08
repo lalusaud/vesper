@@ -476,7 +476,7 @@ def ensure_realesrgan(repo: str | Path, runtime: str | Path, progress: Progress,
             raise RuntimeError(f"Engine target folder already exists and is not a Real-ESRGAN checkout: {repo}")
         with tempfile.TemporaryDirectory(prefix="ove-engine-") as temp_dir:
             archive = Path(temp_dir) / "realesrgan.zip"
-            request = urllib.request.Request(ENGINE_ARCHIVE, headers={"User-Agent": "OpenVideoEnhancer/0.1"})
+            request = urllib.request.Request(ENGINE_ARCHIVE, headers={"User-Agent": "Vesper/0.1"})
             with urllib.request.urlopen(request, timeout=60) as response, archive.open("wb") as out:
                 shutil.copyfileobj(response, out)
             if not zipfile.is_zipfile(archive):
