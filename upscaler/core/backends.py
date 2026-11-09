@@ -17,6 +17,7 @@ from .probe import probe_video
 Progress = Callable[[int, str], None]
 Preview = Callable[[Path], None]
 CHECKPOINT_CHUNK_FRAMES = 120
+SEEDVR2_PREVIEW_FILTER = "scale=w='min(1280,iw)':h=-2"
 
 STRUCTURED_PROGRESS_PATTERN = re.compile(r"OVE-PROGRESS:\s*(\{.*\})")
 
@@ -184,7 +185,7 @@ def seedvr2_chunk_previews(chunks_dir: Path, live_preview_dir: Path, first_enhan
         pattern = str(live_preview_dir / "%08d.jpg")
         result = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                                  "-i", str(chunk_file),
-                                 "-vf", "scale=640:-2:force_original_aspect_ratio=decrease",
+                                 "-vf", SEEDVR2_PREVIEW_FILTER,
                                  "-q:v", "5", "-start_number", str(cursor), pattern],
                                 capture_output=True, text=True, check=False)
         written = 0
@@ -217,7 +218,7 @@ def seedvr2_output_previews(output: Path, live_preview_dir: Path, start: int, fp
     seek_seconds = max(0.0, (start - 0.5) / fps)
     result = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                              "-ss", f"{seek_seconds:.6f}", "-i", str(output),
-                             "-vf", "scale=640:-2:force_original_aspect_ratio=decrease",
+                             "-vf", SEEDVR2_PREVIEW_FILTER,
                              "-q:v", "5", "-start_number", str(start), pattern],
                             capture_output=True, text=True, check=False)
     written = 0
