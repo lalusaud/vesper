@@ -311,7 +311,8 @@ class RIFEBackend(VideoBackend):
 
         try:
             run_command(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
-                         "-map", "0:v:0", "-vsync", "0", "-q:v", "2", str(input_dir / "frame%08d.jpg")], "frame decode")
+                         "-map", "0:v:0", "-fps_mode", "passthrough", "-q:v", "2",
+                         str(input_dir / "frame%08d.jpg")], "frame decode")
         except Exception:
             shutil.rmtree(input_dir, ignore_errors=True)
             raise
