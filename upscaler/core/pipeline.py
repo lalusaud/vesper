@@ -8,7 +8,7 @@ from threading import Event
 from .probe import probe_video
 from .backends import VideoBackend, Progress, Preview, CHECKPOINT_CHUNK_FRAMES
 from .cancellation import ProcessingCancelled
-from .profiles import profile_output_size
+from .profiles import OUTPUT_PROFILES, profile_output_size
 
 def _run_mux(command: list[str], cancel_event: Event | None) -> subprocess.CompletedProcess:
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -56,6 +56,8 @@ class VideoPipeline:
     def process(self, source: Path, output: Path, profile: str, progress: Progress,
                 preview: Preview | None = None, cancel_event: Event | None = None) -> Path:
         if cancel_event and cancel_event.is_set(): raise ProcessingCancelled("Processing cancelled by user")
+        if profile not in OUTPUT_PROFILES:
+            raise ValueError(f"Scale/profile must be one of: {', '.join(OUTPUT_PROFILES)}")
         info = probe_video(source, self.ffprobe)
         if info.fps <= 0: raise ValueError("Could not determine input frame rate")
         output_width, output_height, scale = profile_output_size(info.width, info.height, profile)
