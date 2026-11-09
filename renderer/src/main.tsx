@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App';
 import { createBrowserBridge } from './browserBridge';
 import './styles.css';
+import './mobile.css';
 
 if (!window.ove) window.ove = createBrowserBridge();
 

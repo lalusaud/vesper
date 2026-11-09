@@ -406,10 +406,10 @@ export default function App() {
       <div className="brand-name"><strong>Vesper</strong><span className="version">BETA</span></div>
       <div className="topbar-spacer" />
       {settingsOpen
-        ? <button className="quiet-button" onClick={returnToWorkspace}><ArrowLeft size={15} /> Back to editor</button>
-        : <button className="quiet-button" onClick={() => openSettings()}><Settings size={15} /> Settings</button>}
-      <button className="quiet-button" onClick={() => setModal({ title: 'System information', message: (health?.checks || []).map((c: any) => `${c.ok ? '✓' : '○'}  ${c.name}: ${c.detail}`).join('\n') || 'Checking system…' })}><Activity size={15} /> System</button>
-      {!settingsOpen && <button className="primary small" onClick={() => void importVideo()}><Plus size={16} /> Import video</button>}
+        ? <button className="quiet-button" title="Back to editor" aria-label="Back to editor" onClick={returnToWorkspace}><ArrowLeft size={15} /> Back to editor</button>
+        : <button className="quiet-button" title="Settings" aria-label="Settings" onClick={() => openSettings()}><Settings size={15} /> Settings</button>}
+      <button className="quiet-button system-button" title="System information" aria-label="System information" onClick={() => setModal({ title: 'System information', message: (health?.checks || []).map((c: any) => `${c.ok ? '✓' : '○'}  ${c.name}: ${c.detail}`).join('\n') || 'Checking system…' })}><Activity size={15} /> System</button>
+      {!settingsOpen && <button className="primary small import-button" title="Import video" aria-label="Import video" onClick={() => void importVideo()}><Plus size={16} /> Import video</button>}
     </header>
 
     {settingsOpen ? <section className="settings-page">

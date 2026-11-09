@@ -1,0 +1,304 @@
+/* Responsive browser layout. Desktop keeps the two-column editing workspace. */
+@media (max-width: 760px) {
+  html,
+  body,
+  #root {
+    width: 100%;
+    min-width: 0;
+    min-height: 100%;
+  }
+
+  body {
+    min-height: 100vh;
+    min-height: 100svh;
+  }
+
+  .app-shell {
+    width: 100%;
+    height: auto;
+    min-height: 100vh;
+    min-height: 100svh;
+    overflow: visible;
+  }
+
+  .topbar {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    height: 56px;
+    gap: 8px;
+    padding: 0 12px;
+    -webkit-backdrop-filter: blur(14px);
+    backdrop-filter: blur(14px);
+  }
+
+  .workspace {
+    display: flex;
+    min-height: 0;
+    flex-direction: column;
+    overflow: visible;
+  }
+
+  .viewer-column {
+    width: 100%;
+    padding: 15px 12px 10px;
+  }
+
+  .viewer-toolbar {
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+
+  .viewer-toolbar > div {
+    min-width: 0;
+  }
+
+  .viewer-toolbar h1 {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 14px;
+  }
+
+  .viewer {
+    width: 100%;
+    height: min(62vh, 64vw);
+    min-height: 220px;
+    max-height: 62vh;
+    flex: none;
+  }
+
+  .empty-preview {
+    max-width: 100%;
+    padding: 20px 14px;
+  }
+
+  .transport {
+    height: 48px;
+    gap: 9px;
+  }
+
+  .transport-time {
+    flex: none;
+    font-size: 10px;
+  }
+
+  .transport .icon-button {
+    flex: none;
+  }
+
+  .timeline-input {
+    min-width: 30px;
+  }
+
+  .clip-row {
+    height: auto;
+    min-height: 72px;
+    flex-wrap: wrap;
+    gap: 9px;
+    padding: 10px;
+  }
+
+  .clip-thumb {
+    width: 54px;
+    height: 42px;
+  }
+
+  .clip-info {
+    flex: 1 1 calc(100% - 70px);
+  }
+
+  .clip-row .audio-pill {
+    margin-left: 63px;
+  }
+
+  .clip-row .quiet-button {
+    min-height: 38px;
+    padding: 8px;
+  }
+
+  .control-panel {
+    width: 100%;
+    min-height: 0;
+    flex: none;
+    overflow: visible;
+    border-top: 1px solid #273544;
+    border-left: 0;
+    padding: 16px 12px calc(12px + env(safe-area-inset-bottom));
+  }
+
+  .panel-heading {
+    padding-bottom: 14px;
+  }
+
+  .model-list {
+    max-height: 290px;
+  }
+
+  .panel-bottom {
+    position: sticky;
+    bottom: 0;
+    z-index: 5;
+    margin: 0 -12px;
+    padding: 10px 12px calc(8px + env(safe-area-inset-bottom));
+    background: linear-gradient(180deg, #111923e8, #111923 28%);
+  }
+
+  .settings-page {
+    display: flex;
+    min-height: 0;
+    flex-direction: column;
+    overflow: visible;
+  }
+
+  .settings-sidebar {
+    display: flex;
+    min-height: 0;
+    align-items: center;
+    gap: 12px;
+    border-right: 0;
+    border-bottom: 1px solid #253341;
+    padding: 9px 12px;
+  }
+
+  .settings-sidebar-heading {
+    display: none;
+  }
+
+  .settings-nav {
+    display: flex;
+    width: 100%;
+    gap: 7px;
+  }
+
+  .settings-nav button {
+    flex: 1;
+    justify-content: center;
+    padding: 9px 10px;
+  }
+
+  .settings-content {
+    min-width: 0;
+    overflow: visible;
+  }
+
+  .settings-breadcrumb {
+    min-height: 46px;
+    padding: 0 14px;
+  }
+
+  .settings-body {
+    padding: 20px 12px 32px;
+  }
+
+  .setting-row {
+    gap: 12px;
+    padding: 14px;
+  }
+
+  .setting-copy {
+    flex: 1 1 150px;
+  }
+
+  .setting-copy span {
+    line-height: 1.5;
+  }
+
+  .theme-options,
+  .setting-segmented {
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 560px) {
+  .topbar {
+    gap: 6px;
+    padding-right: 9px;
+    padding-left: 9px;
+  }
+
+  .topbar .version {
+    display: none;
+  }
+
+  .topbar > .quiet-button {
+    width: 36px;
+    min-width: 36px;
+    justify-content: center;
+    padding: 8px;
+    font-size: 0;
+  }
+
+  .topbar > .primary.small {
+    width: 38px;
+    min-width: 38px;
+    justify-content: center;
+    padding: 9px;
+    font-size: 0;
+  }
+
+  .viewer-column {
+    padding-right: 10px;
+    padding-left: 10px;
+  }
+
+  .viewer {
+    height: min(58vh, 68vw);
+    min-height: 205px;
+  }
+
+  .clip-row .audio-pill {
+    margin-left: 0;
+  }
+
+  .clip-row .quiet-button {
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+
+  .setting-row {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .setting-segmented,
+  .theme-options {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .setting-segmented button,
+  .theme-options button {
+    flex: 1 1 auto;
+  }
+
+  .theme-preview {
+    align-items: flex-start;
+  }
+}
+
+@media (max-width: 360px) {
+  .brand-name {
+    font-size: 14px;
+  }
+
+  .topbar {
+    gap: 4px;
+  }
+
+  .model-card {
+    gap: 7px;
+    padding-right: 6px;
+    padding-left: 6px;
+  }
+
+  .model-state {
+    display: none;
+  }
+
+  .profile-segmented button {
+    padding-right: 3px;
+    padding-left: 3px;
+    font-size: 10px;
+  }
+}
