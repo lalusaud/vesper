@@ -86,6 +86,14 @@ def _models() -> list[dict]:
 
 
 def _preview(path: Path) -> str | None:
+    try:
+        if path.suffix.lower() in {".jpg", ".jpeg"} and path.is_file() and path.stat().st_size:
+            # SeedVR2 previews are already high-quality JPEGs; re-encoding them
+            # through FFmpeg visibly softens the enhanced frame, so keep the
+            # original bytes and their native resolution.
+            return "data:image/jpeg;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+    except OSError:
+        pass
     if not shutil.which("ffmpeg"):
         return None
     result = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", "0", "-i", str(path),

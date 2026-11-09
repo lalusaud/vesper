@@ -102,6 +102,16 @@ def test_models_report_unsupported_without_gpu(mock_gpu):
     assert "unsupported" in by_key["seedvr2-3b-fp8"]
     assert by_key["realesr-general-x4v3"]["unsupported"] is None
 
+def test_preview_passthrough_keeps_jpeg_bytes(tmp_path):
+    from upscaler import desktop_bridge
+    raw = b"\xff\xd8\xff\xe0" + b"fake-jpeg-payload" * 40
+    frame = tmp_path / "00000003.jpg"
+    frame.write_bytes(raw)
+    preview = desktop_bridge._preview(frame)
+    assert preview and preview.startswith("data:image/jpeg;base64,")
+    import base64 as b64
+    assert b64.b64decode(preview.split(",", 1)[1]) == raw
+
 def test_parse_engine_progress_seedvr2_resume_lines():
     from upscaler.core.backends import parse_engine_progress
     percent, status = parse_engine_progress("[RESUME] Saved checkpoint chunk 2/11 (33 frames)")
