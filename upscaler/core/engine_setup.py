@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import json
+import re
 from pathlib import Path
 import platform
 import shutil
@@ -23,10 +24,15 @@ Progress = Callable[[int, str], None]
 ENGINE_REPOSITORY = "xinntao/Real-ESRGAN"
 ENGINE_REF = os.environ.get("VESPER_ENGINE_REF", "a4abfb2979a7bbff3f69f58f58ae324608821e27")
 ENGINE_ARCHIVE = f"https://codeload.github.com/{ENGINE_REPOSITORY}/zip/{ENGINE_REF}"
+SEEDVR2_REPOSITORY = "delvilo/SeedVR2-CLI"
+SEEDVR2_REF = os.environ.get("VESPER_SEEDVR2_REF", "c7086f2de4144789b568ec94605c27b59c5f28e1")
+SEEDVR2_ARCHIVE = f"https://codeload.github.com/{SEEDVR2_REPOSITORY}/zip/{SEEDVR2_REF}"
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 ENGINE_DIR = PROJECT_DIR / "engine"
 DEFAULT_ENGINE_REPO = ENGINE_DIR / "Real-ESRGAN"
 DEFAULT_ENGINE_RUNTIME = ENGINE_DIR / "runtime"
+DEFAULT_SEEDVR2_REPO = ENGINE_DIR / "SeedVR2-CLI"
+DEFAULT_SEEDVR2_RUNTIME = ENGINE_DIR / "seedvr2-runtime"
 
 _CHECKPOINT_RUNNER_HELPER = r'''
 def _ove_report_progress(completed, total):
@@ -474,6 +480,139 @@ def _write_platform_video_runner(repo: Path, runtime: Path) -> Path:
     patched = runtime / "inference_realesrgan_video.py"
     patched.write_text(text, encoding="utf-8")
     return patched
+
+
+def gpu_memory_info() -> tuple[bool, str, int]:
+    """Return (detected, detail, total memory MiB) for the primary NVIDIA GPU,
+    or a best-effort fallback probe when nvidia-smi is missing."""
+    detail = "nvidia-smi not found"
+    memory_mib = 0
+    nvidia_smi = shutil.which("nvidia-smi")
+    if nvidia_smi:
+        try:
+            result = subprocess.run(
+                [nvidia_smi, "--query-gpu=name,memory.total",
+                 "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, check=False, timeout=10)
+            if result.returncode == 0 and result.stdout.strip():
+                name, _, memory = result.stdout.strip().partition(",")
+                memory_mib = int(re.sub(r"\D", "", memory) or 0)
+                return True, name.strip() or "NVIDIA GPU", memory_mib
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            pass
+    try:
+        if any(Path("/dev").glob("nvidia*")):
+            return True, "NVIDIA GPU (container device probe)", 0
+    except OSError:
+        pass
+    return False, detail, memory_mib
+
+
+def _unpack_torch_command(python: Path, repo: Path) -> list[str] | None:
+    """Choose the PyTorch pip command for the active OS. CUDA/MPS availability is
+    handled by PyTorch at runtime; CPU is the fallback."""
+    if platform.system() in {"Linux", "Windows"} and gpu_detected():
+        return [str(python), "-m", "pip", "install", "torch", "torchvision",
+                "--index-url", "https://download.pytorch.org/whl/cu128"]
+    if platform.system() in {"Linux", "Windows"}:
+        return [str(python), "-m", "pip", "install", "torch", "torchvision",
+                "--index-url", "https://download.pytorch.org/whl/cpu"]
+    # macOS PyTorch wheels provide MPS where supported by the hardware/OS.
+    return [str(python), "-m", "pip", "install", "torch", "torchvision"]
+
+
+def seedvr2_import_error(python: Path | str, repo: Path | str) -> str | None:
+    if not Path(python).is_file():
+        return f"SeedVR2 Python was not created: {python}"
+    env = os.environ.copy()
+    existing_path = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = str(repo) + (os.pathsep + existing_path if existing_path else "")
+    result = subprocess.run(
+        [str(python), "-c",
+         "import torch, torchcodec, cv2, einops, omegaconf, diffusers, safetensors, "
+         "gguf, psutil, triton, rotary_embedding_torch"],
+        capture_output=True, text=True, env=env, check=False,
+    )
+    return None if result.returncode == 0 else (result.stderr or result.stdout or "Unknown import error")[-2400:]
+
+
+def ensure_seedvr2_cli(repo: str | Path, runtime: str | Path, progress: Progress,
+                       cancel_event: Event | None = None) -> Path:
+    """Download the pinned SeedVR2-CLI checkout into a private runtime venv.
+
+    SeedVR2-CLI is a community command line wrapper around ByteDance's SeedVR2
+    one-step diffusion video restoration models. Its dependency set deliberately
+    excludes PyTorch, so torch must be installed before ``-r requirements.txt``
+    for torchcodec to pick a matching build."""
+    repo = Path(repo).expanduser().resolve()
+    runtime = Path(runtime).expanduser().resolve()
+    if cancel_event and cancel_event.is_set():
+        raise ProcessingCancelled("Processing cancelled by user")
+
+    if not (repo / "inference_cli.py").is_file():
+        progress(2, "Downloading SeedVR2 engine source…")
+        repo.parent.mkdir(parents=True, exist_ok=True)
+        if repo.exists() and any(repo.iterdir()):
+            raise RuntimeError(f"Engine target folder already exists and is not a SeedVR2-CLI checkout: {repo}")
+        with tempfile.TemporaryDirectory(prefix="ove-seedvr2-") as temp_dir:
+            archive = Path(temp_dir) / "seedvr2.zip"
+            request = urllib.request.Request(SEEDVR2_ARCHIVE, headers={"User-Agent": "Vesper/0.1"})
+            with urllib.request.urlopen(request, timeout=60) as response, archive.open("wb") as out:
+                shutil.copyfileobj(response, out)
+            if not zipfile.is_zipfile(archive):
+                raise RuntimeError("The SeedVR2 engine source download was not a valid ZIP archive")
+            _extract_engine(archive, repo)
+        if not (repo / "inference_cli.py").is_file():
+            raise RuntimeError("SeedVR2 engine download did not contain inference_cli.py")
+        progress(12, "SeedVR2 engine source ready")
+
+    seedvr2_python = _python_in(runtime)
+    runtime_version = _python_version([str(seedvr2_python)]) if seedvr2_python.is_file() else None
+    if runtime_version and runtime_version[0] == 3 and 10 <= runtime_version[1] <= 12:
+        import_error = seedvr2_import_error(seedvr2_python, repo)
+        if not import_error:
+            progress(100, "SeedVR2 engine is ready")
+            return seedvr2_python
+        # A stale or partially provisioned runtime: rebuild it from scratch.
+        seedvr2_python = None
+    else:
+        seedvr2_python = None
+
+    if seedvr2_python is None or not seedvr2_python.is_file():
+        base_python = _supported_engine_python()
+        if base_python is None:
+            raise RuntimeError(
+                "SeedVR2 needs Python 3.10–3.12. No compatible interpreter was found. "
+                "Install Python 3.12, then choose Start Processing again. "
+                "On macOS, run: brew install python@3.12")
+        progress(16, f"Creating the SeedVR2 environment with Python {'.'.join(map(str, _python_version(base_python)))}…")
+        runtime.parent.mkdir(parents=True, exist_ok=True)
+        create = subprocess.run(base_python + ["-m", "venv", "--clear", str(runtime)],
+                                capture_output=True, text=True, check=False)
+        if create.returncode:
+            raise RuntimeError("Could not create the SeedVR2 environment:\n" + (create.stderr or create.stdout)[-1800:])
+        seedvr2_python = _python_in(runtime)
+
+    _run([str(seedvr2_python), "-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel"],
+         repo, progress, 18, 24, "Preparing SeedVR2 build tools", cancel_event)
+
+    torch_command = _unpack_torch_command(seedvr2_python, repo)
+    if torch_command:
+        try:
+            _run(torch_command, repo, progress, 26, 62, "Installing PyTorch for SeedVR2", cancel_event)
+        except RuntimeError:
+            # aarch64 CUDA wheels sometimes need PyPI as a secondary wheel source.
+            retry_command = torch_command + ["--extra-index-url", "https://pypi.org/simple"]
+            _run(retry_command, repo, progress, 26, 62, "Installing PyTorch for SeedVR2", cancel_event)
+
+    dependencies = [str(seedvr2_python), "-m", "pip", "install", "-r", "requirements.txt"]
+    _run(dependencies, repo, progress, 64, 92, "Installing SeedVR2 dependencies", cancel_event)
+
+    import_error = seedvr2_import_error(seedvr2_python, repo)
+    if import_error:
+        raise RuntimeError("SeedVR2 dependencies installed, but imports failed:\n" + import_error)
+    progress(100, "SeedVR2 engine is ready")
+    return seedvr2_python
 
 
 def ensure_realesrgan(repo: str | Path, runtime: str | Path, progress: Progress,

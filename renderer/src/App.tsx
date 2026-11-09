@@ -5,7 +5,7 @@ import {
   Settings, Settings2, ShieldCheck, Sparkles, Sun, Moon, Monitor, Upload, X,
 } from 'lucide-react';
 
-type Model = { key: string; name: string; description: string; size: string; estimatedBytes: number; downloaded: boolean };
+type Model = { key: string; name: string; description: string; size: string; estimatedBytes: number; downloaded: boolean; engine?: string; unsupported?: string | null };
 type Video = { path: string; mediaUrl: string; outputUrl?: string; outputPath?: string; name: string; width: number; height: number; fps: number; duration: number; hasAudio: boolean; preview?: string; afterPreview?: string; afterPreviewFrameIndex?: number };
 type Notice = { title: string; message: string; kind?: 'error' | 'success' };
 type SettingsSection = 'general' | 'appearance';
@@ -62,8 +62,8 @@ export default function App() {
   const enhancedVideoRef = useRef<HTMLVideoElement>(null);
   const previewRequestRef = useRef<number | null>(null);
   const cancelRequestedRef = useRef(false);
-  const chosen = models.find((model) => model.key === selectedModel) || models[0];
-  const visibleModels = filter === 'all' ? models : models.filter((model) => model.downloaded);
+  const chosen = models.find((model) => model.key === selectedModel) || models.find((model) => !model.unsupported) || models[0];
+  const visibleModels = filter === 'all' ? models : models.filter((model) => model.downloaded && !model.unsupported);
   const frameAfter = video?.afterPreview;
   const canProcess = Boolean(video && !busy && !downloadKey);
   const dimensions = useMemo(() => video ? `${video.width} × ${video.height}` : '—', [video]);
@@ -83,6 +83,14 @@ export default function App() {
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => { localStorage.setItem('ove:model', selectedModel); }, [selectedModel]);
   useEffect(() => { localStorage.setItem('ove:profile', profile); }, [profile]);
+  useEffect(() => {
+    if (!models.length) return;
+    const active = models.find((model) => model.key === selectedModel);
+    if (active?.unsupported) {
+      setSelectedModel(models.find((model) => !model.unsupported)?.key || models[0]?.key);
+      setStatus(`${active.name} is not supported on this machine. Switched to a compatible model.`);
+    }
+  }, [models, selectedModel]);
   useEffect(() => { localStorage.setItem('ove:restore-last-video', String(restoreLastVideo)); }, [restoreLastVideo]);
   useEffect(() => { localStorage.setItem('ove:theme', theme); }, [theme]);
   useEffect(() => { localStorage.setItem('ove:reduce-motion', String(reduceMotion)); }, [reduceMotion]);
@@ -247,6 +255,10 @@ export default function App() {
   const appliedTheme = theme === 'system' ? (systemIsLight ? 'light' : 'dark') : theme;
 
   function requestModel(model: Model) {
+    if (model.unsupported) {
+      setModal({ title: `${model.name} is not supported`, message: model.unsupported, kind: 'error' });
+      return;
+    }
     setSelectedModel(model.key);
     if (model.downloaded) return;
     setModal({ title: `Download ${model.name}?`, message: `This model needs about ${model.size} of disk space. It will be saved to the project's models folder and selected automatically once ready.` });
@@ -263,6 +275,10 @@ export default function App() {
 
   async function startProcess() {
     if (!video || busy) return;
+    if (chosen?.unsupported) {
+      setModal({ title: 'Choose a compatible model', message: chosen.unsupported, kind: 'error' });
+      return;
+    }
     if (!chosen?.downloaded) {
       const model = chosen;
       if (!model) { setModal({ title: 'Choose a model', message: 'Select an AI model before starting processing.', kind: 'error' }); return; }
@@ -448,12 +464,12 @@ export default function App() {
       <aside className="control-panel">
         <div className="panel-heading"><span className="eyebrow">ENHANCEMENT</span><Settings2 size={17} /></div>
         <section className="control-section">
-          <div className="section-title"><span>AI model</span><button className="text-icon" title="About model downloads" onClick={() => setModal({ title: 'Model library', message: `Models are official Real-ESRGAN weights stored locally in ${health?.modelsDirectory || 'models/'}. Downloaded models are marked as ready.` })}><Info size={14} /></button></div>
+          <div className="section-title"><span>AI model</span><button className="text-icon" title="About model downloads" onClick={() => setModal({ title: 'Model library', message: `Models are stored locally in ${health?.modelsDirectory || 'models/'}. Downloaded models are marked as ready. SeedVR2 diffusion models additionally need an NVIDIA GPU with enough memory; their availability is detected automatically.` })}><Info size={14} /></button></div>
           <div className="model-filter"><button className={filter === 'all' ? 'selected' : ''} onClick={() => setFilter('all')}>All models</button><button className={filter === 'ready' ? 'selected' : ''} onClick={() => setFilter('ready')}>Downloaded</button></div>
-          <div className="model-list">{visibleModels.map((model) => <button className={`model-card ${selectedModel === model.key ? 'active' : ''}`} key={model.key} onClick={() => requestModel(model)}>
-            <span className="model-icon">{model.downloaded ? <Check size={16} /> : <Download size={15} />}</span>
-            <span className="model-copy"><strong>{model.name}</strong><small>{model.description}</small></span>
-            <span className={`model-state ${model.downloaded ? 'ready' : ''}`}>{model.downloaded ? 'Ready' : model.size}</span>
+          <div className="model-list">{visibleModels.map((model) => <button className={`model-card ${selectedModel === model.key ? 'active' : ''} ${model.unsupported ? 'unsupported' : ''}`} key={model.key} onClick={() => requestModel(model)} title={model.unsupported || undefined}>
+            <span className="model-icon">{model.unsupported ? <CircleAlert size={16} /> : model.downloaded ? <Check size={16} /> : <Download size={15} />}</span>
+            <span className="model-copy"><strong>{model.name}</strong><small>{model.unsupported ? 'Requires a stronger NVIDIA GPU' : model.description}</small></span>
+            <span className={`model-state ${!model.unsupported && model.downloaded ? 'ready' : model.unsupported ? 'blocked' : ''}`}>{model.unsupported ? 'Unsupported' : model.downloaded ? 'Ready' : model.size}</span>
           </button>)}</div>
           {downloadKey && <div className="download-progress"><div><span>Downloading model</span><strong>{downloadProgress}%</strong></div><div className="progress-track"><i style={{ width: `${downloadProgress}%` }} /></div></div>}
           <div className="storage-note"><HardDrive size={13} /> Stored in project/models</div>

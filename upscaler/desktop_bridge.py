@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import json
+import platform
 import queue
 import re
 import shutil
@@ -11,10 +12,13 @@ import sys
 import threading
 from pathlib import Path
 
-from .core.backends import RealESRGANBackend
+from .core.backends import RealESRGANBackend, SeedVR2Backend
 from .core.cancellation import ProcessingCancelled
-from .core.engine_setup import DEFAULT_ENGINE_REPO
-from .core.model_catalog import MODELS, MODELS_DIR, download_model, format_size, model_is_downloaded
+from .core.engine_setup import DEFAULT_ENGINE_REPO, DEFAULT_SEEDVR2_REPO, gpu_memory_info
+from .core.model_catalog import (
+    MODELS, MODELS_DIR, download_model, format_size, get_model,
+    model_is_downloaded, seedvr2_unsupported_reason,
+)
 from .core.probe import check_compatibility, probe_video
 from .core.pipeline import VideoPipeline
 from .core.profiles import OUTPUT_PROFILES
@@ -61,9 +65,15 @@ def unsubscribe_events(subscriber: queue.Queue) -> None:
 
 
 def _models() -> list[dict]:
-    return [{"key": model.key, "name": model.name, "description": model.description,
-             "estimatedBytes": model.estimated_bytes, "size": format_size(model.estimated_bytes),
-             "downloaded": model_is_downloaded(model, MODELS_DIR)} for model in MODELS]
+    detected, detail, gpu_memory_mib = gpu_memory_info()
+    entries = []
+    for model in MODELS:
+        unsupported = seedvr2_unsupported_reason(model, detected, detail, gpu_memory_mib)
+        entries.append({"key": model.key, "name": model.name, "description": model.description,
+                        "engine": model.engine, "unsupported": unsupported,
+                        "estimatedBytes": model.estimated_bytes, "size": format_size(model.estimated_bytes),
+                        "downloaded": model_is_downloaded(model, MODELS_DIR)})
+    return entries
 
 
 def _preview(path: Path) -> str | None:
@@ -91,10 +101,15 @@ def _handle(method: str, params: dict):
     if method == "health":
         checks = check_compatibility()
         engine = _engine_repo()
+        detection = {"darwin": platform.system() == "Darwin", "gpu": gpu_memory_info()}
         return {"checks": [{"name": name, "ok": ok, "detail": detail} for name, ok, detail in checks],
                 "models": _models(), "modelsDirectory": str(MODELS_DIR),
                 "engineReady": (engine / "inference_realesrgan_video.py").is_file(),
-                "engineDirectory": str(engine)}
+                "engineDirectory": str(engine),
+                "seedVR2Ready": (DEFAULT_SEEDVR2_REPO / "inference_cli.py").is_file(),
+                "seedVR2Directory": str(DEFAULT_SEEDVR2_REPO),
+                "gpu": {"detected": detection["gpu"][0], "detail": detection["gpu"][1],
+                        "memoryMiB": detection["gpu"][2], "darwin": detection["darwin"]}}
     if method == "probe_video":
         path = Path(params["path"]).expanduser()
         info = probe_video(path)
@@ -159,7 +174,14 @@ def _handle(method: str, params: dict):
         def work():
             try:
                 model_key = params["model"]
-                backend = RealESRGANBackend(_engine_repo(), model_name=model_key)
+                model = get_model(model_key)
+                if model.engine == "seedvr2":
+                    unsupported = seedvr2_unsupported_reason(model, *gpu_memory_info())
+                    if unsupported:
+                        raise RuntimeError(f"{model.name} cannot run on this machine. {unsupported}")
+                    backend = SeedVR2Backend(model_name=model_key, models_dir=MODELS_DIR)
+                else:
+                    backend = RealESRGANBackend(_engine_repo(), model_name=model_key)
                 with _preview_lock:
                     job["backend"] = backend
                 if job["cancel_event"].is_set():

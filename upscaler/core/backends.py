@@ -7,9 +7,10 @@ import sys
 import threading
 import time
 from typing import Callable
-from .model_catalog import get_model, download_model, expose_weights_to_upstream
-from .engine_setup import DEFAULT_ENGINE_RUNTIME, ensure_realesrgan
+from .model_catalog import get_model, download_model, expose_weights_to_upstream, MODELS_DIR
+from .engine_setup import DEFAULT_ENGINE_RUNTIME, ensure_realesrgan, DEFAULT_SEEDVR2_REPO, DEFAULT_SEEDVR2_RUNTIME, ensure_seedvr2_cli
 from .cancellation import ProcessingCancelled
+from .probe import probe_video
 
 Progress = Callable[[int, str], None]
 Preview = Callable[[Path], None]
@@ -32,6 +33,10 @@ def parse_engine_progress(line: str) -> tuple[int, str] | None:
                 return percent, f"{stage}: {completed}/{total} frames"
         except (ValueError, TypeError):
             pass
+    # SeedVR2-CLI emits explicit "progress: completed/total" markers per chunk window.
+    milestone = re.search(r"progress:\s*(\d+)/(\d+)", line)
+    if milestone and int(milestone.group(2)) > 0:
+        return min(99, round(100 * int(milestone.group(1)) / int(milestone.group(2)))), line.strip()
     match = re.search(r"(\d+)%", line)
     if match:
         return min(99, int(match.group(1))), line.strip()
@@ -143,6 +148,98 @@ class RealESRGANBackend(VideoBackend):
         if code:
             raise RuntimeError(f"Real-ESRGAN exited with status {code}. Check its PyTorch device support, dependencies, and model weights.")
         progress(100, "Upscaling complete")
+
+def seedvr2_command(python: str, repo: Path, source: Path, output: Path, checkpoint: str,
+                    models_dir: Path, resolution: int) -> list[str]:
+    """Build the SeedVR2-CLI invocation. SDPA attention is used because the sparse
+    sage kernels rely on Triton paths that are untested outside datacenter GPUs."""
+    return [python, str(repo / "inference_cli.py"), str(source),
+            "--output", str(output),
+            "--dit_model", checkpoint,
+            "--model_dir", str(models_dir),
+            "--resolution", str(resolution),
+            "--batch_size", "5", "--chunk_size", "33", "--temporal_overlap", "3",
+            "--attention_mode", "sdpa", "--memory_policy", "auto",
+            "--video_backend", "ffmpeg", "--resume", "--seed", "42"]
+
+
+class SeedVR2Backend(VideoBackend):
+    """Adapter for delvilo/SeedVR2-CLI (ByteDance SeedVR2 diffusion restoration).
+
+    The CLI writes resumable checkpoint chunks alongside the output, so reruns
+    with --resume continue where the previous attempt stopped."""
+    name = "SeedVR2"
+
+    def __init__(self, repo: str | Path = DEFAULT_SEEDVR2_REPO,
+                 runtime: str | Path = DEFAULT_SEEDVR2_RUNTIME,
+                 model_name: str = "seedvr2-3b-fp8", models_dir: Path | None = None):
+        self.repo = Path(repo).expanduser().resolve()
+        self.runtime = Path(runtime).expanduser().resolve()
+        self.python = self.runtime / "bin/python"
+        self.model_name = model_name
+        self.models_dir = Path(models_dir).expanduser() if models_dir else MODELS_DIR
+        self.cancel_event = threading.Event()
+        self._process_lock = threading.Lock()
+        self._process: subprocess.Popen | None = None
+
+    def prepare(self, progress: Progress) -> None:
+        self.python = ensure_seedvr2_cli(self.repo, self.runtime, progress, self.cancel_event)
+
+    def cancel(self) -> None:
+        self.cancel_event.set()
+        with self._process_lock:
+            process = self._process
+        if process and process.poll() is None:
+            process.terminate()
+
+    def run(self, source: Path, frames_dir: Path, scale: float, progress: Progress,
+            preview: Preview | None = None, checkpoint_dir: Path | None = None) -> None:
+        if self.cancel_event.is_set():
+            raise ProcessingCancelled("Processing cancelled by user")
+        if not (self.repo / "inference_cli.py").is_file():
+            self.prepare(progress)
+        if not (self.repo / "inference_cli.py").is_file():
+            raise FileNotFoundError(f"SeedVR2 engine script not found: {self.repo / 'inference_cli.py'}")
+        model = get_model(self.model_name)
+        download_model(model, progress=progress)
+        if self.cancel_event.is_set():
+            raise ProcessingCancelled("Processing cancelled by user")
+        info = probe_video(source)
+        if info.fps <= 0:
+            raise ValueError("Could not determine input frame rate")
+        short_edge = min(info.width, info.height)
+        # SeedVR2's --resolution is the target short edge. Use the selected
+        # profile's scale for enlargement; the pipeline applies the final fitted
+        # profile dimensions after the model returns its video.
+        resolution = max(round(short_edge * scale), short_edge)
+        output = frames_dir / "seedvr2.mp4"
+        cmd = seedvr2_command(str(self.python), self.repo, source, output,
+                              model.weights[0].filename, self.models_dir, resolution)
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+        existing_pythonpath = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = str(self.repo) + (os.pathsep + existing_pythonpath if existing_pythonpath else "")
+        proc = subprocess.Popen(cmd, cwd=self.repo, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, bufsize=1)
+        with self._process_lock:
+            self._process = proc
+        if self.cancel_event.is_set() and proc.poll() is None:
+            proc.terminate()
+        assert proc.stdout
+        for line in proc.stdout:
+            progress_event = parse_engine_progress(line)
+            if progress_event:
+                progress(*progress_event)
+        code = proc.wait()
+        with self._process_lock:
+            self._process = None
+        if self.cancel_event.is_set():
+            raise ProcessingCancelled("Processing cancelled by user")
+        if code:
+            raise RuntimeError(f"SeedVR2 exited with status {code}. Check the model weights and GPU memory available.")
+        if not output.is_file() or output.stat().st_size == 0:
+            raise RuntimeError("SeedVR2 completed without producing an output video")
+        progress(100, "Restoration complete")
 
 class RIFEBackend(VideoBackend):
     """Future extension point; not yet implemented."""

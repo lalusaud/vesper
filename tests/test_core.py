@@ -64,3 +64,48 @@ def test_pipeline_rejects_unsupported_scale(tmp_path):
     class Backend: pass
     with pytest.raises(ValueError,match="Scale"):
         VideoPipeline(Backend()).process(tmp_path/"x.mp4",tmp_path/"out.mp4",3,lambda *_:None)
+
+def test_seedvr2_catalog_entries():
+    from upscaler.core.model_catalog import get_model, format_size
+    model = get_model("seedvr2-3b-fp8")
+    assert model.engine == "seedvr2" and model.minimum_gpu_mib >= 8 * 1024
+    assert model.weights[0].filename == "seedvr2_ema_3b_fp8_e4m3fn.safetensors"
+    assert "ema_vae_fp16.safetensors" in [w.filename for w in model.weights]
+    assert model.estimated_bytes > 3 * 1024**3
+    assert format_size(model.estimated_bytes).endswith("GiB")
+
+def test_seedvr2_command_flags():
+    from upscaler.core.backends import seedvr2_command
+    cmd = seedvr2_command("/venv/python", Path("/engine/SeedVR2-CLI"), "/src/in.mp4", "/work/seedvr2.mp4",
+                          "seedvr2_ema_3b_fp8_e4m3fn.safetensors", "/models", 720)
+    assert cmd[0] == "/venv/python" and cmd[1].endswith("inference_cli.py")
+    assert cmd[cmd.index("--attention_mode") + 1] == "sdpa"
+    assert "--resume" in cmd and "--video_backend" in cmd
+    assert cmd[cmd.index("--resolution") + 1] == "720"
+    assert cmd[cmd.index("--model_dir") + 1] == "/models"
+
+def test_seedvr2_unsupported_reason():
+    from upscaler.core.model_catalog import get_model, seedvr2_unsupported_reason
+    seedvr2 = get_model("seedvr2-3b-fp8")
+    realesrgan = get_model("realesr-general-x4v3")
+    assert seedvr2_unsupported_reason(realesrgan, False, "nvidia-smi not found", 0) is None
+    assert "NVIDIA" in seedvr2_unsupported_reason(seedvr2, False, "nvidia-smi not found", 0)
+    assert "8 GiB" in seedvr2_unsupported_reason(seedvr2, True, "Test GPU", 6 * 1024)
+    assert seedvr2_unsupported_reason(seedvr2, True, "Test GPU", 24 * 1024) is None
+
+@patch("upscaler.desktop_bridge.gpu_memory_info")
+def test_models_report_unsupported_without_gpu(mock_gpu):
+    from upscaler import desktop_bridge
+    mock_gpu.return_value = (False, "nvidia-smi not found", 0)
+    models = desktop_bridge._models()
+    by_key = {model["key"]: model for model in models}
+    assert "unsupported" in by_key["seedvr2-3b-fp8"]
+    assert by_key["realesr-general-x4v3"]["unsupported"] is None
+
+def test_parse_engine_progress_seedvr2_resume_lines():
+    from upscaler.core.backends import parse_engine_progress
+    percent, status = parse_engine_progress("[RESUME] Saved checkpoint chunk 2/11 (33 frames)")
+    assert percent == 18
+    percent, _ = parse_engine_progress("[RESUME] Resuming from frame 33/72 (1/3 chunks already completed)")
+    assert percent == 46
+    assert parse_engine_progress("Phase 1: VAE encoding") is None

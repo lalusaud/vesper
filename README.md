@@ -1,12 +1,13 @@
 # Vesper
 
-A local-first desktop MVP for Windows, macOS, and Linux. The primary desktop shell is Electron + React; a small Python service reuses the FFmpeg and Real-ESRGAN processing pipeline. A PySide6 interface remains available as a fallback. This is an early vertical slice, not a Topaz Video AI replacement. The default general-scenes Real-ESRGAN model is a compact general-purpose option; upstream model documentation should be reviewed for quality and performance tradeoffs.
+A local-first desktop MVP for Windows, macOS, and Linux. The primary desktop shell is Electron + React; a small Python service coordinates FFmpeg, Real-ESRGAN, and SeedVR2 processing. A PySide6 interface remains available as a fallback. This is an early vertical slice, not a Topaz Video AI replacement. The default general-scenes Real-ESRGAN model is a compact general-purpose option; upstream model documentation should be reviewed for quality and performance tradeoffs.
 
 ## Features
 
 - Import common video formats, inspect dimensions, frame rate, duration, and audio presence.
 - HD (1280×720), Full HD (1920×1080), and 4K (3840×2160) output profiles, fitted to each source's aspect ratio.
 - Real-ESRGAN video inference, scaled to fit the selected output profile.
+- SeedVR2 diffusion restoration (ByteDance's one-step video restoration, via the Apache-2.0 SeedVR2-CLI wrapper) as an alternative engine: offered only when an NVIDIA CUDA GPU is detected and offered with per-model GPU-memory requirements. SeedVR2 is far slower per frame than Real-ESRGAN but often restores fine detail in one step.
 - Selectable official video models with downloaded/not-downloaded status and a size confirmation before fetching weights.
 - Progress reporting and MP4/H.264 export with source audio stream copied when present.
 - Before/after video playback with a seekable timeline; completed frames are marked in green and seeking into that range loads the corresponding enhanced preview frame. The full enhanced video compares in sync after export.
@@ -110,7 +111,7 @@ npm install
 npm run dev
 ```
 
-On first processing, the app automatically downloads the Real-ESRGAN source and creates an isolated Python environment under the project's `engine/` folder, installs PyTorch and upstream dependencies, downloads the selected model into `models/`, then starts the export. Setup and model-download progress appears in the app. The model list includes general x4 v3, AnimeVideo v3, x4plus, RealESRNet x4plus, and Anime 6B. If an existing checkout was detected, that source is reused; **File → Locate AI Engine…** can select a different checkout. Check **System** for OS, FFmpeg, FFprobe, and NVIDIA driver visibility. This checks driver visibility only; it does not validate PyTorch device availability, VRAM headroom, codecs, or ARM64 support. First-run setup downloads several Python packages (including PyTorch) and can take time and disk space.
+On first processing, the app automatically downloads the Real-ESRGAN source and creates an isolated Python environment under the project's `engine/` folder, installs PyTorch and upstream dependencies, downloads the selected model into `models/`, then starts the export. Setup and model-download progress appears in the app. The model list includes general x4 v3, AnimeVideo v3, x4plus, RealESRNet x4plus, Anime 6B, and four SeedVR2 variants (3B/7B in FP8/FP16). SeedVR2 has its own engine checkout (`engine/SeedVR2-CLI`) and isolated runtime (`engine/seedvr2-runtime`), and shares the `models/` folder; its cards are shown as unsupported on machines without a suitable NVIDIA GPU. If an existing checkout was detected, that source is reused; **File → Locate AI Engine…** can select a different checkout. Check **System** for OS, FFmpeg, FFprobe, and NVIDIA driver visibility. This checks driver visibility only; it does not validate PyTorch device availability, VRAM headroom, codecs, or ARM64 support. First-run setup downloads several Python packages (including PyTorch) and can take time and disk space.
 
 ## macOS setup
 
@@ -183,7 +184,7 @@ For a short sample, choose a source with audio and export to MP4. The output is 
 ## Architecture
 
 - `core/probe.py`: FFprobe metadata and basic system checks.
-- `core/backends.py`: `VideoBackend` interface; Real-ESRGAN adapter plus future RIFE and temporal restoration slots.
+- `core/backends.py`: `VideoBackend` interface, the Real-ESRGAN adapter, the SeedVR2 adapter, and future RIFE/temporal-restoration slots.
 - `core/pipeline.py`: model call, frame normalization, FFmpeg encode/mux.
 - `desktop/main.cjs` and `desktop/preload.cjs`: secure Electron shell and native file dialogs.
 - `renderer/src`: React desktop workspace, model library, comparison viewer, and progress controls.
