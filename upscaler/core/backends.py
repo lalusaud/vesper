@@ -7,6 +7,7 @@ import json, os, re, shutil, subprocess
 import sys
 import threading
 import time
+from collections import deque
 from typing import Callable
 from .model_catalog import get_model, download_model, expose_weights_to_upstream, MODELS_DIR, model_is_downloaded, rife_unsupported_reason
 from .engine_setup import DEFAULT_ENGINE_RUNTIME, ensure_realesrgan, DEFAULT_SEEDVR2_REPO, DEFAULT_SEEDVR2_RUNTIME, ensure_seedvr2_cli
@@ -164,6 +165,67 @@ def seedvr2_command(python: str, repo: Path, source: Path, output: Path, checkpo
             "--video_backend", "ffmpeg", "--resume", "--seed", "42"]
 
 
+def seedvr2_chunk_previews(chunks_dir: Path, live_preview_dir: Path, first_enhanced: Path,
+                           preview: Preview | None, state: dict, cursor: int) -> int:
+    """Extract preview JPEGs from finalized SeedVR2 checkpoint chunks.
+
+    Each chunk file stores only the frames that belong to the final output and
+    is atomically renamed when complete, so sequential extraction of
+    ``chunk_*.mp4`` in numeric order produces correctly indexed previews."""
+    entries = []
+    for chunk_file in sorted(chunks_dir.glob("chunk_*.mp4")):
+        if chunk_file in state["seen"]:
+            continue
+        entries.append(chunk_file)
+    if not entries:
+        return cursor
+    live_preview_dir.mkdir(parents=True, exist_ok=True)
+    for chunk_file in entries:
+        pattern = str(live_preview_dir / "%08d.jpg")
+        result = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                                 "-i", str(chunk_file),
+                                 "-vf", "scale=640:-2:force_original_aspect_ratio=decrease",
+                                 "-q:v", "5", "-start_number", str(cursor), pattern],
+                                capture_output=True, text=True, check=False)
+        written = 0
+        while (live_preview_dir / f"{cursor + written:08d}.jpg").is_file():
+            written += 1
+        if written and not state["sent"]:
+            try:
+                first = live_preview_dir / f"{cursor:08d}.jpg"
+                shutil.copy2(first, first_enhanced)
+                if preview:
+                    preview(first_enhanced)
+                state["sent"] = True
+            except Exception:
+                pass
+        cursor += written
+        state["seen"].add(chunk_file)
+    return cursor
+
+
+def seedvr2_output_previews(output: Path, live_preview_dir: Path, start: int, fps: float) -> int:
+    """Extract the remaining preview JPEGs straight from the finished output.
+
+    SeedVR2-CLI deletes its checkpoint chunks as soon as the final video is
+    assembled, so the final chunk can be missed by chunk polling; accurate
+    input seek skips the already-extracted prefix and the first written frame
+    lands on index `start`."""
+    live_preview_dir.mkdir(parents=True, exist_ok=True)
+    pattern = str(live_preview_dir / "%08d.jpg")
+    # Aim between `start-1` and `start` so rounding can never swallow frame `start`.
+    seek_seconds = max(0.0, (start - 0.5) / fps)
+    result = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+                             "-ss", f"{seek_seconds:.6f}", "-i", str(output),
+                             "-vf", "scale=640:-2:force_original_aspect_ratio=decrease",
+                             "-q:v", "5", "-start_number", str(start), pattern],
+                            capture_output=True, text=True, check=False)
+    written = 0
+    while (live_preview_dir / f"{start + written:08d}.jpg").is_file():
+        written += 1
+    return start + written
+
+
 class SeedVR2Backend(VideoBackend):
     """Adapter for delvilo/SeedVR2-CLI (ByteDance SeedVR2 diffusion restoration).
 
@@ -220,26 +282,80 @@ class SeedVR2Backend(VideoBackend):
         env["PYTHONUNBUFFERED"] = "1"
         existing_pythonpath = env.get("PYTHONPATH", "")
         env["PYTHONPATH"] = str(self.repo) + (os.pathsep + existing_pythonpath if existing_pythonpath else "")
+        live_preview_dir = frames_dir.with_name(frames_dir.name.removesuffix("_frames") + "_live_preview")
+        first_enhanced = frames_dir / "first_enhanced.jpg"
+        preview_state = {"seen": set(), "sent": False, "cursor": 0}
+        preview_stop = threading.Event()
+        chunks_dir = frames_dir / f".{output.name}_chunks"
+
+        def watch_chunks() -> None:
+            while True:
+                if chunks_dir.is_dir():
+                    try:
+                        preview_state["cursor"] = seedvr2_chunk_previews(
+                            chunks_dir, live_preview_dir, first_enhanced, preview,
+                            preview_state, preview_state["cursor"])
+                    except Exception:
+                        # A preview failure must never interrupt the actual export.
+                        pass
+                if preview_stop.wait(0.4):
+                    # run() performs the final sweep itself before cleanup.
+                    return
+
         proc = subprocess.Popen(cmd, cwd=self.repo, env=env, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, bufsize=1)
         with self._process_lock:
             self._process = proc
         if self.cancel_event.is_set() and proc.poll() is None:
             proc.terminate()
+        preview_watcher = threading.Thread(target=watch_chunks, daemon=True)
+        preview_watcher.start()
         assert proc.stdout
-        for line in proc.stdout:
-            progress_event = parse_engine_progress(line)
-            if progress_event:
-                progress(*progress_event)
-        code = proc.wait()
+        recent_output: deque[str] = deque(maxlen=16)
+        try:
+            for line in proc.stdout:
+                text = line.strip()
+                recent_output.append(text[-240:])
+                progress_event = parse_engine_progress(text)
+                if progress_event:
+                    progress(*progress_event)
+            code = proc.wait()
+        finally:
+            preview_stop.set()
         with self._process_lock:
             self._process = None
         if self.cancel_event.is_set():
             raise ProcessingCancelled("Processing cancelled by user")
         if code:
-            raise RuntimeError(f"SeedVR2 exited with status {code}. Check the model weights and GPU memory available.")
+            details = "\n".join(recent_output) or "(CLI returned no output)"
+            raise RuntimeError(f"SeedVR2 exited with status {code}. Check the model weights and GPU memory available. Recent CLI output:\n{details}")
         if not output.is_file() or output.stat().st_size == 0:
             raise RuntimeError("SeedVR2 completed without producing an output video")
+        # Extract any chunk finalized since the watcher's last sweep before the
+        # pipeline deletes the work directory. Checkpoint chunks are removed by
+        # the CLI once the video is assembled, so also backfill the tail (and a
+        # fully cached rerun's frames) straight from the finished output.
+        if chunks_dir.is_dir():
+            try:
+                preview_state["cursor"] = seedvr2_chunk_previews(
+                    chunks_dir, live_preview_dir, first_enhanced, preview,
+                    preview_state, preview_state["cursor"])
+            except Exception:
+                pass
+        total_frames = round(info.duration * info.fps) if info.duration else 0
+        if not total_frames or preview_state["cursor"] < total_frames:
+            try:
+                preview_state["cursor"] = seedvr2_output_previews(
+                    output, live_preview_dir, preview_state["cursor"], info.fps)
+                if preview and not preview_state["sent"] and preview_state["cursor"]:
+                    preview(first_enhanced)
+                    preview_state["sent"] = True
+            except Exception:
+                pass
+        try:
+            preview_watcher.join(timeout=2)
+        except RuntimeError:
+            pass
         progress(100, "Restoration complete")
 
 class RIFEBackend(VideoBackend):
