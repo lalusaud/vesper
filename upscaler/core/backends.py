@@ -3,7 +3,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections import deque
 from pathlib import Path
-import json, os, re, subprocess
+import json, os, re, shutil, subprocess
 import sys
 import threading
 import time
