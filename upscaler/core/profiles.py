@@ -1,4 +1,4 @@
-"""Output profiles define maximum UHD/HD canvas sizes while preserving source aspect ratio."""
+"""Output profiles define target video dimensions or frame rate."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -18,18 +18,24 @@ OUTPUT_PROFILES = {
         OutputProfile("hd", "HD", 1280, 720),
         OutputProfile("full_hd", "Full HD", 1920, 1080),
         OutputProfile("4k", "4K", 3840, 2160),
+        OutputProfile("60fps", "60 FPS", 0, 0),
     )
 }
 
 
 def profile_output_size(width: int, height: int, profile_key: str) -> tuple[int, int, float]:
-    """Return even output dimensions fitted inside the selected profile and the model scale."""
+    """Return even output dimensions fitted inside the selected profile and model scale.
+
+    The 60 FPS profile is frame interpolation, so it retains the source dimensions.
+    """
     if profile_key not in OUTPUT_PROFILES:
         names = ", ".join(OUTPUT_PROFILES)
         raise ValueError(f"Scale/profile must be one of: {names}")
     if width <= 0 or height <= 0:
         raise ValueError("Video dimensions must be positive")
     profile = OUTPUT_PROFILES[profile_key]
+    if profile_key == "60fps":
+        return max(2, width // 2 * 2), max(2, height // 2 * 2), 1.0
     scale = min(profile.width / width, profile.height / height)
 
     def even_dimension(value: float) -> int:

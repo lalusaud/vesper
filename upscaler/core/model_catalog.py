@@ -1,8 +1,14 @@
-"""Supported Real-ESRGAN video models and their upstream weight files."""
+"""Supported video models and their upstream weights/runtime packages."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import hashlib
+import os
+import platform
+import shutil
+import tempfile
+import zipfile
 from urllib.request import urlopen
 
 
@@ -28,7 +34,18 @@ class Model:
 
 
 MIB = 1024 * 1024
+RIFE_ARCHIVES = {
+    "darwin": ("https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-macos.zip",
+               "4a63a1f3c9c715773c57d2ee51df1b315ed20cd6c63103e45c483ecc4400b595", "rife-ncnn-vulkan"),
+    "win32": ("https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-windows.zip",
+              "d8e4d772d26cd8006ef0ad0bc82eb191b53c68677d1ae2f42506d74cbbbea606", "rife-ncnn-vulkan.exe"),
+    "linux": ("https://github.com/nihui/rife-ncnn-vulkan/releases/download/20221029/rife-ncnn-vulkan-20221029-ubuntu.zip",
+              "1e2c7ee7fa7daa326542d50622f0afedc80cf6f1858bda411d16385ffa5cdf68", "rife-ncnn-vulkan"),
+}
 MODELS = (
+    Model("rife-60fps", "RIFE 60 FPS", "Frame interpolation · keeps source resolution", (
+        Weight("rife-ncnn-vulkan.zip", "https://github.com/nihui/rife-ncnn-vulkan/releases/tag/20221029", 416 * MIB),
+    ), engine="rife"),
     Model("realesr-general-x4v3", "Real-ESRGAN General x4 v3", "General footage · compact · recommended", (
         Weight("realesr-general-x4v3.pth", "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth", 17 * MIB),
         Weight("realesr-general-wdn-x4v3.pth", "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-wdn-x4v3.pth", 17 * MIB),
@@ -93,6 +110,10 @@ def model_weight_dir(models_dir: str | Path = MODELS_DIR) -> Path:
 
 
 def model_is_downloaded(model: Model, models_dir: str | Path = MODELS_DIR) -> bool:
+    if model.engine == "rife":
+        runtime = Path(models_dir).expanduser() / "rife-ncnn-vulkan"
+        binary = runtime / ("rife-ncnn-vulkan.exe" if os.name == "nt" else "rife-ncnn-vulkan")
+        return binary.is_file() and (runtime / "rife-v4.6" / "flownet.param").is_file() and (runtime / "rife-v4.6" / "flownet.bin").is_file()
     directory = model_weight_dir(models_dir)
     return all((directory / weight.filename).is_file() and (directory / weight.filename).stat().st_size > 1024 for weight in model.weights)
 
@@ -105,6 +126,9 @@ def format_size(byte_count: int) -> str:
 
 def download_model(model: Model, models_dir: str | Path = MODELS_DIR, progress=None) -> None:
     """Download official weights atomically into the project's models folder."""
+    if model.engine == "rife":
+        download_rife_runtime(Path(models_dir).expanduser(), progress)
+        return
     directory = model_weight_dir(models_dir)
     directory.mkdir(parents=True, exist_ok=True)
     total = model.estimated_bytes
@@ -132,6 +156,102 @@ def download_model(model: Model, models_dir: str | Path = MODELS_DIR, progress=N
             raise
     if not model_is_downloaded(model, directory):
         raise RuntimeError(f"Model download did not complete: {model.name}")
+
+
+def rife_unsupported_reason() -> str | None:
+    """Return a platform-specific explanation if no official bundled RIFE runtime exists."""
+    sys_platform = sys_platform_key()
+    if sys_platform not in RIFE_ARCHIVES:
+        return "RIFE's bundled engine currently supports macOS, Windows, and x86-64 Linux."
+    if sys_platform == "linux" and platform.machine().lower() not in {"x86_64", "amd64"}:
+        return "RIFE's bundled engine currently supports x86-64 Linux; this build does not include Linux ARM64."
+    if sys_platform == "windows" and platform.machine().lower() not in {"x86_64", "amd64"}:
+        return "RIFE's bundled engine currently supports Windows x86-64."
+    return None
+
+
+def download_rife_runtime(models_dir: Path = MODELS_DIR, progress=None) -> None:
+    """Install the official portable RIFE v4.6 runtime, verifying its pinned archive."""
+    unsupported = rife_unsupported_reason()
+    if unsupported:
+        raise RuntimeError(unsupported)
+    url, expected_hash, binary_name = RIFE_ARCHIVES[sys_platform_key()]
+    models_dir.mkdir(parents=True, exist_ok=True)
+    archive_fd, archive_name = tempfile.mkstemp(prefix="rife-", suffix=".zip", dir=models_dir)
+    os.close(archive_fd)
+    archive = Path(archive_name)
+    stage = models_dir / ".rife-ncnn-vulkan.installing"
+    try:
+        digest = hashlib.sha256()
+        received = 0
+        with urlopen(url, timeout=60) as response, archive.open("wb") as output:
+            total = int(response.headers.get("Content-Length", 416 * MIB))
+            while True:
+                chunk = response.read(MIB)
+                if not chunk:
+                    break
+                output.write(chunk)
+                digest.update(chunk)
+                received += len(chunk)
+                if progress:
+                    progress(min(95, int(received * 95 / max(total, 1))),
+                             f"Downloading {model_display_name()} · {format_size(received)}")
+        if digest.hexdigest() != expected_hash:
+            raise RuntimeError("The downloaded RIFE package failed its SHA-256 integrity check.")
+        shutil.rmtree(stage, ignore_errors=True)
+        stage.mkdir()
+        with zipfile.ZipFile(archive) as package:
+            names = package.namelist()
+            binary_member = next((name for name in names if Path(name).name == binary_name), None)
+            model_members = [name for name in names if "/rife-v4.6/" in f"/{name}" and not name.endswith("/")]
+            license_member = next((name for name in names if Path(name).name.lower().startswith("license")), None)
+            support_members = [name for name in names if Path(name).suffix.lower() == ".dll"] if os.name == "nt" else []
+            if not binary_member or not any(name.endswith("/rife-v4.6/flownet.param") for name in model_members) or not any(name.endswith("/rife-v4.6/flownet.bin") for name in model_members):
+                raise RuntimeError("The official RIFE archive is missing its executable or v4.6 model files.")
+            for member in [binary_member, *model_members, *support_members, *([license_member] if license_member else [])]:
+                info = package.getinfo(member)
+                relative = Path(info.filename)
+                if relative.is_absolute() or ".." in relative.parts:
+                    raise RuntimeError("The RIFE archive contains an invalid file path.")
+                target = stage / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with package.open(info) as source, target.open("wb") as output:
+                    shutil.copyfileobj(source, output)
+        binary_path = next(stage.rglob(binary_name))
+        model_dir = next(stage.rglob("rife-v4.6"))
+        install = models_dir / "rife-ncnn-vulkan"
+        final_stage = models_dir / ".rife-ncnn-vulkan.ready"
+        if install.exists():
+            shutil.rmtree(install)
+        # Normalize the layout expected by the backend and preserve the upstream license.
+        shutil.rmtree(final_stage, ignore_errors=True)
+        final_stage.mkdir()
+        shutil.copy2(binary_path, final_stage / binary_name)
+        shutil.copytree(model_dir, final_stage / "rife-v4.6", dirs_exist_ok=True)
+        if os.name == "nt":
+            for support_file in stage.rglob("*.dll"):
+                if support_file.name.lower() != "vulkan-1.dll":
+                    shutil.copy2(support_file, final_stage / support_file.name)
+        for notice in stage.rglob("*"):
+            if notice.is_file() and notice.name.lower().startswith("license"):
+                shutil.copy2(notice, final_stage / notice.name)
+                break
+        if os.name != "nt":
+            (final_stage / binary_name).chmod(0o755)
+        final_stage.replace(install)
+        if progress:
+            progress(100, "RIFE 60 FPS model ready")
+    finally:
+        archive.unlink(missing_ok=True)
+        shutil.rmtree(stage, ignore_errors=True)
+
+
+def sys_platform_key() -> str:
+    return {"Darwin": "darwin", "Windows": "win32", "Linux": "linux"}.get(platform.system(), "unknown")
+
+
+def model_display_name() -> str:
+    return "RIFE 60 FPS model"
 
 
 def expose_weights_to_upstream(repo: str | Path, model: Model, models_dir: str | Path = MODELS_DIR) -> None:
