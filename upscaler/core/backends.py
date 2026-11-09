@@ -284,9 +284,18 @@ class SeedVR2Backend(VideoBackend):
         env["PYTHONPATH"] = str(self.repo) + (os.pathsep + existing_pythonpath if existing_pythonpath else "")
         live_preview_dir = frames_dir.with_name(frames_dir.name.removesuffix("_frames") + "_live_preview")
         first_enhanced = frames_dir / "first_enhanced.jpg"
-        preview_state = {"seen": set(), "sent": False, "cursor": 0}
+        total_frames = max(1, round(info.duration * info.fps))
+        preview_state = {"seen": set(), "sent": False, "cursor": 0, "reported": 0}
         preview_stop = threading.Event()
         chunks_dir = frames_dir / f".{output.name}_chunks"
+
+        def report_preview_progress() -> None:
+            completed = min(preview_state["cursor"], total_frames)
+            if completed <= preview_state["reported"]:
+                return
+            preview_state["reported"] = completed
+            progress(min(99, round(completed * 100 / total_frames)),
+                     f"inference: {completed}/{total_frames} frames")
 
         def watch_chunks() -> None:
             while True:
@@ -295,6 +304,7 @@ class SeedVR2Backend(VideoBackend):
                         preview_state["cursor"] = seedvr2_chunk_previews(
                             chunks_dir, live_preview_dir, first_enhanced, preview,
                             preview_state, preview_state["cursor"])
+                        report_preview_progress()
                     except Exception:
                         # A preview failure must never interrupt the actual export.
                         pass
@@ -322,6 +332,7 @@ class SeedVR2Backend(VideoBackend):
             code = proc.wait()
         finally:
             preview_stop.set()
+            preview_watcher.join()
         with self._process_lock:
             self._process = None
         if self.cancel_event.is_set():
@@ -340,22 +351,19 @@ class SeedVR2Backend(VideoBackend):
                 preview_state["cursor"] = seedvr2_chunk_previews(
                     chunks_dir, live_preview_dir, first_enhanced, preview,
                     preview_state, preview_state["cursor"])
+                report_preview_progress()
             except Exception:
                 pass
-        total_frames = round(info.duration * info.fps) if info.duration else 0
-        if not total_frames or preview_state["cursor"] < total_frames:
+        if preview_state["cursor"] < total_frames:
             try:
                 preview_state["cursor"] = seedvr2_output_previews(
                     output, live_preview_dir, preview_state["cursor"], info.fps)
+                report_preview_progress()
                 if preview and not preview_state["sent"] and preview_state["cursor"]:
                     preview(first_enhanced)
                     preview_state["sent"] = True
             except Exception:
                 pass
-        try:
-            preview_watcher.join(timeout=2)
-        except RuntimeError:
-            pass
         progress(100, "Restoration complete")
 
 class RIFEBackend(VideoBackend):
