@@ -12,12 +12,12 @@ import sys
 import threading
 from pathlib import Path
 
-from .core.backends import RealESRGANBackend, SeedVR2Backend
+from .core.backends import RealESRGANBackend, RIFEBackend, SeedVR2Backend
 from .core.cancellation import ProcessingCancelled
 from .core.engine_setup import DEFAULT_ENGINE_REPO, DEFAULT_SEEDVR2_REPO, gpu_memory_info
 from .core.model_catalog import (
     MODELS, MODELS_DIR, download_model, format_size, get_model,
-    model_is_downloaded, seedvr2_unsupported_reason,
+    model_is_downloaded, seedvr2_unsupported_reason, rife_unsupported_reason,
 )
 from .core.probe import check_compatibility, probe_video
 from .core.pipeline import VideoPipeline
@@ -68,7 +68,7 @@ def _models() -> list[dict]:
     detected, detail, gpu_memory_mib = gpu_memory_info()
     entries = []
     for model in MODELS:
-        unsupported = seedvr2_unsupported_reason(model, detected, detail, gpu_memory_mib)
+        unsupported = rife_unsupported_reason() if model.engine == "rife" else seedvr2_unsupported_reason(model, detected, detail, gpu_memory_mib)
         entries.append({"key": model.key, "name": model.name, "description": model.description,
                         "engine": model.engine, "unsupported": unsupported,
                         "estimatedBytes": model.estimated_bytes, "size": format_size(model.estimated_bytes),
@@ -145,6 +145,9 @@ def _handle(method: str, params: dict):
         model = next((item for item in MODELS if item.key == key), None)
         if model is None:
             raise ValueError(f"Unknown model: {key}")
+        unsupported = rife_unsupported_reason() if model.engine == "rife" else None
+        if unsupported:
+            raise RuntimeError(unsupported)
         def work():
             try:
                 download_model(model, MODELS_DIR,
@@ -162,6 +165,11 @@ def _handle(method: str, params: dict):
         profile = params.get("profile", "full_hd")
         if profile not in OUTPUT_PROFILES:
             raise ValueError(f"Unknown output profile: {profile}")
+        model = get_model(params["model"])
+        if profile == "60fps" and model.engine != "rife":
+            raise ValueError("The 60 FPS profile requires the RIFE model.")
+        if model.engine == "rife" and profile != "60fps":
+            raise ValueError("RIFE requires the 60 FPS profile.")
         source, output = Path(params["source"]), Path(params["output"])
         preview_dir = output.parent / f".{output.stem}_live_preview"
         shutil.rmtree(preview_dir, ignore_errors=True)
@@ -175,7 +183,12 @@ def _handle(method: str, params: dict):
             try:
                 model_key = params["model"]
                 model = get_model(model_key)
-                if model.engine == "seedvr2":
+                if model.engine == "rife":
+                    unsupported = rife_unsupported_reason()
+                    if unsupported:
+                        raise RuntimeError(unsupported)
+                    backend = RIFEBackend(models_dir=MODELS_DIR)
+                elif model.engine == "seedvr2":
                     unsupported = seedvr2_unsupported_reason(model, *gpu_memory_info())
                     if unsupported:
                         raise RuntimeError(f"{model.name} cannot run on this machine. {unsupported}")

@@ -132,7 +132,8 @@ class VideoPipeline:
                 if cancel_event and cancel_event.is_set(): raise ProcessingCancelled("Processing cancelled by user")
                 shutil.copy2(frame, normalized / f"frame{idx:08d}{frame.suffix.lower()}")
             ext = frames[0].suffix.lower()
-            self._mux(["-framerate", f"{info.fps:.8f}", "-i", str(normalized / f"frame%08d{ext}")],
+            output_fps = getattr(self.backend, "output_fps", info.fps)
+            self._mux(["-framerate", f"{output_fps:.8f}", "-start_number", "0", "-i", str(normalized / f"frame%08d{ext}")],
                       ["-vf", f"scale={output_width}:{output_height}:flags=lanczos",
                        "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"],
                       source, partial_output, cancel_event)

@@ -1,13 +1,14 @@
 """Pluggable frame/video processing backends."""
 from __future__ import annotations
 from abc import ABC, abstractmethod
+from collections import deque
 from pathlib import Path
 import json, os, re, subprocess
 import sys
 import threading
 import time
 from typing import Callable
-from .model_catalog import get_model, download_model, expose_weights_to_upstream, MODELS_DIR
+from .model_catalog import get_model, download_model, expose_weights_to_upstream, MODELS_DIR, model_is_downloaded, rife_unsupported_reason
 from .engine_setup import DEFAULT_ENGINE_RUNTIME, ensure_realesrgan, DEFAULT_SEEDVR2_REPO, DEFAULT_SEEDVR2_RUNTIME, ensure_seedvr2_cli
 from .cancellation import ProcessingCancelled
 from .probe import probe_video
@@ -242,11 +243,120 @@ class SeedVR2Backend(VideoBackend):
         progress(100, "Restoration complete")
 
 class RIFEBackend(VideoBackend):
-    """Future extension point; not yet implemented."""
-    name = "RIFE (planned)"
+    """Portable RIFE ncnn-vulkan backend for exact 60 FPS frame interpolation."""
+    name = "RIFE"
+    output_fps = 60.0
+
+    def __init__(self, models_dir: str | Path = MODELS_DIR):
+        self.models_dir = Path(models_dir).expanduser()
+        self.runtime = self.models_dir / "rife-ncnn-vulkan"
+        self.cancel_event = threading.Event()
+        self._process_lock = threading.Lock()
+        self._process: subprocess.Popen | None = None
+
+    def prepare(self, progress: Progress) -> None:
+        unsupported = rife_unsupported_reason()
+        if unsupported:
+            raise RuntimeError(unsupported)
+        model = get_model("rife-60fps")
+        if not model_is_downloaded(model, self.models_dir):
+            raise FileNotFoundError("RIFE 60 FPS model is not downloaded yet. Select the 60 FPS profile to download it.")
+
+    def cancel(self) -> None:
+        self.cancel_event.set()
+        with self._process_lock:
+            process = self._process
+        if process and process.poll() is None:
+            process.terminate()
+
     def run(self, source: Path, frames_dir: Path, scale: float, progress: Progress,
             preview: Preview | None = None, checkpoint_dir: Path | None = None) -> None:
-        raise NotImplementedError("RIFE frame interpolation is planned for a later milestone.")
+        self.prepare(lambda *_: None)
+        if self.cancel_event.is_set():
+            raise ProcessingCancelled("Processing cancelled by user")
+        info = probe_video(source)
+        input_dir = frames_dir.with_name(frames_dir.name.removesuffix("_frames") + "_rife_input")
+        output_dir = frames_dir / "rife_frames"
+        shutil.rmtree(input_dir, ignore_errors=True)
+        shutil.rmtree(output_dir, ignore_errors=True)
+        input_dir.mkdir(parents=True, exist_ok=True)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        live_dir = frames_dir.with_name(frames_dir.name.removesuffix("_frames") + "_live_preview")
+        live_dir.mkdir(parents=True, exist_ok=True)
+
+        def run_command(command: list[str], stage: str, on_line=None) -> list[str]:
+            proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, bufsize=1)
+            with self._process_lock:
+                self._process = proc
+            if self.cancel_event.is_set() and proc.poll() is None:
+                proc.terminate()
+            output = deque(maxlen=20)
+            assert proc.stdout
+            for line in proc.stdout:
+                output.append(line.rstrip())
+                if on_line:
+                    on_line(line.rstrip())
+                if self.cancel_event.is_set() and proc.poll() is None:
+                    proc.terminate()
+            code = proc.wait()
+            with self._process_lock:
+                self._process = None
+            if self.cancel_event.is_set():
+                raise ProcessingCancelled("Processing cancelled by user")
+            if code:
+                detail = "\n".join(output)
+                raise RuntimeError(f"RIFE {stage} failed (exit {code}). {detail}")
+            return output
+
+        try:
+            run_command(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
+                         "-map", "0:v:0", "-vsync", "0", "-q:v", "2", str(input_dir / "frame%08d.jpg")], "frame decode")
+        except Exception:
+            shutil.rmtree(input_dir, ignore_errors=True)
+            raise
+        source_frames = len(list(input_dir.glob("frame*.jpg")))
+        if source_frames < 2:
+            raise RuntimeError("RIFE needs at least two decoded source frames.")
+        output_frames = max(2, round(source_frames * self.output_fps / info.fps))
+        progress(2, f"RIFE prepared {source_frames} source frames · target {self.output_fps:.0f} FPS")
+        command = [str(self.runtime / ("rife-ncnn-vulkan.exe" if os.name == "nt" else "rife-ncnn-vulkan")),
+                   "-i", str(input_dir), "-o", str(output_dir), "-n", str(output_frames),
+                   "-m", str(self.runtime / "rife-v4.6"), "-f", "%08d.jpg", "-v"]
+        completed: set[int] = set()
+        first_preview_sent = False
+
+        def report_interpolation(line: str) -> None:
+            nonlocal first_preview_sent
+            if " -> " not in line or not line.rstrip().endswith("done"):
+                return
+            output_name = line.split(" -> ", 1)[1].rsplit(" done", 1)[0].strip()
+            generated = Path(output_name)
+            try:
+                frame_number = int(generated.stem)
+            except ValueError:
+                return
+            completed.add(frame_number)
+            if generated.is_file():
+                preview_path = live_dir / f"{frame_number - 1:08d}.jpg"
+                try:
+                    os.link(generated, preview_path)
+                except OSError:
+                    shutil.copy2(generated, preview_path)
+                if preview and frame_number == 1 and not first_preview_sent:
+                    first_preview_sent = True
+                    preview(generated)
+            done_count = len(completed)
+            progress(min(99, round(done_count * 100 / output_frames)),
+                     f"inference: {done_count}/{output_frames} frames")
+
+        try:
+            run_command(command, "interpolation", report_interpolation)
+        finally:
+            shutil.rmtree(input_dir, ignore_errors=True)
+        if len(completed) != output_frames or len(list(output_dir.glob("*.jpg"))) != output_frames:
+            raise RuntimeError(f"RIFE produced {len(list(output_dir.glob('*.jpg')))} of {output_frames} output frames.")
+        progress(100, f"RIFE interpolation complete · {output_frames} frames at 60 FPS")
 
 class TemporalRestorationBackend(VideoBackend):
     """Future extension point for temporal denoising/restoration."""

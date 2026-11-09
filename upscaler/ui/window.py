@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
     QSlider, QSplitter, QVBoxLayout, QWidget,
 )
 
-from ..core.backends import RealESRGANBackend
+from ..core.backends import RealESRGANBackend, RIFEBackend
 from ..core.pipeline import VideoPipeline
 from ..core.probe import check_compatibility, probe_video
 from ..core.model_catalog import MODELS, MODELS_DIR, download_model, format_size, model_is_downloaded
@@ -270,9 +270,10 @@ class MainWindow(QMainWindow):
         side.addWidget(self._label("PROFILES"))
         self.profile = QComboBox()
         for profile in OUTPUT_PROFILES.values():
-            self.profile.addItem(f"{profile.name}  ·  {profile.width} × {profile.height}", profile.key)
+            dimensions = "frame interpolation to 60 FPS" if profile.key == "60fps" else f"{profile.width} × {profile.height}"
+            self.profile.addItem(f"{profile.name}  ·  {dimensions}", profile.key)
         self.profile.setCurrentIndex(1)
-        self.profile.currentIndexChanged.connect(self._update_output_dimensions)
+        self.profile.currentIndexChanged.connect(self._on_profile_selected)
         side.addWidget(self.profile)
         self.dimensions = QLabel("Output dimensions appear after video import")
         self.dimensions.setObjectName("muted")
@@ -402,8 +403,22 @@ class MainWindow(QMainWindow):
         if not self.model_combo.count():
             return
         model = next(m for m in MODELS if m.key == self.model_combo.currentData())
+        if model.engine == "rife" and self.profile.currentData() != "60fps":
+            self.profile.setCurrentIndex(self.profile.findData("60fps"))
+        if model.engine != "rife" and self.profile.currentData() == "60fps":
+            self.profile.setCurrentIndex(self.profile.findData("full_hd"))
+        if model.engine == "rife":
+            from ..core.model_catalog import rife_unsupported_reason
+            unsupported = rife_unsupported_reason()
+            if unsupported:
+                QMessageBox.warning(self, "RIFE is not supported", unsupported)
+                self.profile.setCurrentIndex(self.profile.findData("full_hd"))
+                return
         if model_is_downloaded(model, MODELS_DIR):
             self._selected_model_key = model.key
+            return
+        if model.engine == "rife":
+            self._start_model_download(model)
             return
         response = QMessageBox.question(
             self,
@@ -420,8 +435,12 @@ class MainWindow(QMainWindow):
             self.model_combo.blockSignals(False)
             self._update_model_hint()
             return
+        self._start_model_download(model)
+
+    def _start_model_download(self, model):
         self._selected_model_key = model.key
         self.model_combo.setEnabled(False)
+        self.profile.setEnabled(False)
         self.start.setEnabled(False)
         self.status.setText(f"Downloading {model.name}…")
         self.progress.setValue(0)
@@ -438,6 +457,7 @@ class MainWindow(QMainWindow):
 
     def _on_model_downloaded(self, model_key):
         self.model_combo.setEnabled(True)
+        self.profile.setEnabled(True)
         self.start.setEnabled(self.source is not None)
         self.status.setText("Model downloaded and ready")
         self.progress.setValue(100)
@@ -446,6 +466,7 @@ class MainWindow(QMainWindow):
 
     def _on_model_download_failed(self, error):
         self.model_combo.setEnabled(True)
+        self.profile.setEnabled(True)
         self.start.setEnabled(self.source is not None)
         self.status.setText("Model download failed")
         QMessageBox.critical(self, "Model download failed", error)
@@ -479,7 +500,23 @@ class MainWindow(QMainWindow):
             width, height = self._source_dimensions
             profile = str(self.profile.currentData())
             output_width, output_height, _ = profile_output_size(width, height, profile)
-            self.dimensions.setText(f"{output_width} × {output_height} px · preserves source aspect ratio")
+            suffix = " · 60 FPS interpolation" if profile == "60fps" else " · preserves source aspect ratio"
+            self.dimensions.setText(f"{output_width} × {output_height} px{suffix}")
+
+    def _on_profile_selected(self, *_):
+        if not hasattr(self, "model_combo") or not self.model_combo.count():
+            self._update_output_dimensions()
+            return
+        profile = str(self.profile.currentData())
+        model_key = "rife-60fps" if profile == "60fps" else None
+        current = next((m for m in MODELS if m.key == self.model_combo.currentData()), None)
+        if profile != "60fps" and current and current.engine == "rife":
+            model_key = "realesr-general-x4v3"
+        if model_key:
+            index = self.model_combo.findData(model_key)
+            if index >= 0 and index != self.model_combo.currentIndex():
+                self.model_combo.setCurrentIndex(index)
+        self._update_output_dimensions()
 
     def pick_backend_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "Locate Real-ESRGAN engine", str(Path.home()))
@@ -525,6 +562,9 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "FFmpeg is required", "Install FFmpeg (including ffprobe) and make both commands available on PATH before processing.")
             return
         model = next(m for m in MODELS if m.key == self.model_combo.currentData())
+        if model.engine == "rife" and str(self.profile.currentData()) != "60fps":
+            QMessageBox.warning(self, "Select the 60 FPS profile", "RIFE is used by the 60 FPS profile.")
+            return
         if not model_is_downloaded(model, MODELS_DIR):
             response = QMessageBox.question(
                 self,
@@ -548,7 +588,8 @@ class MainWindow(QMainWindow):
         self.progress.setValue(0)
         self.status.setText("Checking engine; first-run setup downloads packages and can take several minutes…")
         self.engine_status.setText("●  Setting up AI engine if needed")
-        pipeline = VideoPipeline(RealESRGANBackend(backend_dir, model_name=model.key))
+        backend = RIFEBackend(MODELS_DIR) if model.engine == "rife" else RealESRGANBackend(backend_dir, model_name=model.key)
+        pipeline = VideoPipeline(backend)
         self.thread = QThread(self)
         self.worker = Worker(pipeline, self.source, self.output, str(self.profile.currentData()))
         self.worker.moveToThread(self.thread)

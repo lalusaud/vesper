@@ -5,13 +5,13 @@ A local-first desktop MVP for Windows, macOS, and Linux. The primary desktop she
 ## Features
 
 - Import common video formats, inspect dimensions, frame rate, duration, and audio presence.
-- HD (1280×720), Full HD (1920×1080), and 4K (3840×2160) output profiles, fitted to each source's aspect ratio.
+- HD (1280×720), Full HD (1920×1080), and 4K (3840×2160) output profiles, fitted to each source's aspect ratio, plus a 60 FPS RIFE interpolation profile that preserves source dimensions.
 - Real-ESRGAN video inference, scaled to fit the selected output profile.
 - SeedVR2 diffusion restoration (ByteDance's one-step video restoration, via the Apache-2.0 SeedVR2-CLI wrapper) as an alternative engine: offered only when an NVIDIA CUDA GPU is detected and offered with per-model GPU-memory requirements. SeedVR2 is far slower per frame than Real-ESRGAN but often restores fine detail in one step.
 - Selectable official video models with downloaded/not-downloaded status and a size confirmation before fetching weights.
 - Progress reporting and MP4/H.264 export with source audio stream copied when present.
 - Before/after video playback with a seekable timeline; completed frames are marked in green and seeking into that range loads the corresponding enhanced preview frame. The full enhanced video compares in sync after export.
-- Backend interface reserved for RIFE frame interpolation and temporal restoration.
+- RIFE v4.6 frame interpolation to 60 FPS through the portable ncnn Vulkan engine; the UI selects RIFE and downloads its verified platform package automatically when 60 FPS is selected.
 - Local processing; source media is not uploaded.
 
 ## Browser mode (same computer)
@@ -111,7 +111,7 @@ npm install
 npm run dev
 ```
 
-On first processing, the app automatically downloads the Real-ESRGAN source and creates an isolated Python environment under the project's `engine/` folder, installs PyTorch and upstream dependencies, downloads the selected model into `models/`, then starts the export. Setup and model-download progress appears in the app. The model list includes general x4 v3, AnimeVideo v3, x4plus, RealESRNet x4plus, Anime 6B, and four SeedVR2 variants (3B/7B in FP8/FP16). SeedVR2 has its own engine checkout (`engine/SeedVR2-CLI`) and isolated runtime (`engine/seedvr2-runtime`), and shares the `models/` folder; its cards are shown as unsupported on machines without a suitable NVIDIA GPU. If an existing checkout was detected, that source is reused; **File → Locate AI Engine…** can select a different checkout. Check **System** for OS, FFmpeg, FFprobe, and NVIDIA driver visibility. This checks driver visibility only; it does not validate PyTorch device availability, VRAM headroom, codecs, or ARM64 support. First-run setup downloads several Python packages (including PyTorch) and can take time and disk space.
+On first processing, the app automatically downloads the Real-ESRGAN source and creates an isolated Python environment under the project's `engine/` folder, installs PyTorch and upstream dependencies, downloads the selected model into `models/`, then starts the export. Setup and model-download progress appears in the app. The model list includes RIFE 60 FPS, general x4 v3, AnimeVideo v3, x4plus, RealESRNet x4plus, Anime 6B, and four SeedVR2 variants (3B/7B in FP8/FP16). Selecting the 60 FPS profile selects RIFE and downloads its platform package into `models/rife-ncnn-vulkan/` (about 416 MiB to download; the app extracts only the runtime and v4.6 model). RIFE supports macOS, Windows, and x86-64 Linux; Linux requires a Vulkan loader/driver, and the official bundled runtime does not support Linux ARM64. SeedVR2 has its own engine checkout (`engine/SeedVR2-CLI`) and isolated runtime (`engine/seedvr2-runtime`), and shares the `models/` folder; its cards are shown as unsupported on machines without a suitable NVIDIA GPU. If an existing checkout was detected, that source is reused; **File → Locate AI Engine…** can select a different checkout. Check **System** for OS, FFmpeg, FFprobe, and NVIDIA driver visibility. This checks driver visibility only; it does not validate PyTorch device availability, VRAM headroom, codecs, or ARM64 support. First-run setup downloads several Python packages (including PyTorch) and can take time and disk space.
 
 ## macOS setup
 
@@ -184,7 +184,7 @@ For a short sample, choose a source with audio and export to MP4. The output is 
 ## Architecture
 
 - `core/probe.py`: FFprobe metadata and basic system checks.
-- `core/backends.py`: `VideoBackend` interface, the Real-ESRGAN adapter, the SeedVR2 adapter, and future RIFE/temporal-restoration slots.
+- `core/backends.py`: `VideoBackend` interface, Real-ESRGAN, SeedVR2, and RIFE adapters, plus a future temporal-restoration slot.
 - `core/pipeline.py`: model call, frame normalization, FFmpeg encode/mux.
 - `desktop/main.cjs` and `desktop/preload.cjs`: secure Electron shell and native file dialogs.
 - `renderer/src`: React desktop workspace, model library, comparison viewer, and progress controls.
@@ -203,6 +203,6 @@ For a short sample, choose a source with audio and export to MP4. The output is 
 
 Vesper's application code is licensed under the Apache License 2.0; see [`LICENSE`](LICENSE).
 
-Vesper downloads the Real-ESRGAN source code and selected model checkpoints from the upstream project when needed. The upstream Real-ESRGAN source is licensed under the [BSD 3-Clause License](https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE). Model checkpoints are separate artifacts: review the upstream release and any model-specific notices before redistributing them or using them in a product. Vesper does not include downloaded checkpoints in this repository.
+Vesper downloads the Real-ESRGAN source code and selected model checkpoints from the upstream project when needed. The upstream Real-ESRGAN source is licensed under the [BSD 3-Clause License](https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE). RIFE uses [nihui/rife-ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan), whose code is MIT licensed; Vesper fetches the platform release at runtime and retains its bundled license notice. RIFE model weights are separate artifacts in that release; review any model-specific notices before redistribution or commercial use. Vesper does not include downloaded model checkpoints or runtime archives in this repository.
 
 FFmpeg, PyTorch, PySide6, Electron, React, and other dependencies retain their own licenses and terms. FFmpeg's applicable license can depend on how it was built; Vesper's setup guides use a separately installed FFmpeg rather than shipping an FFmpeg binary.

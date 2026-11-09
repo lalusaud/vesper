@@ -9,14 +9,16 @@ type Model = { key: string; name: string; description: string; size: string; est
 type Video = { path: string; mediaUrl: string; outputUrl?: string; outputPath?: string; name: string; width: number; height: number; fps: number; duration: number; hasAudio: boolean; preview?: string; afterPreview?: string; afterPreviewFrameIndex?: number };
 type Notice = { title: string; message: string; kind?: 'error' | 'success' };
 type SettingsSection = 'general' | 'appearance';
-type OutputProfileId = 'hd' | 'full_hd' | '4k';
+type OutputProfileId = 'hd' | 'full_hd' | '4k' | '60fps';
 const outputProfiles: { id: OutputProfileId; label: string; dimensions: string; width: number; height: number }[] = [
   { id: 'hd', label: 'HD', dimensions: '1280 × 720', width: 1280, height: 720 },
   { id: 'full_hd', label: 'Full HD', dimensions: '1920 × 1080', width: 1920, height: 1080 },
   { id: '4k', label: '4K', dimensions: '3840 × 2160', width: 3840, height: 2160 },
+  { id: '60fps', label: '60 FPS', dimensions: 'Frame interpolation', width: 0, height: 0 },
 ];
 
 function outputDimensions(video: Video, profileId: OutputProfileId) {
+  if (profileId === '60fps') return `${video.width} × ${video.height} px`;
   const profile = outputProfiles.find((item) => item.id === profileId) || outputProfiles[1];
   const factor = Math.min(profile.width / video.width, profile.height / video.height);
   const even = (value: number) => Math.max(2, Math.floor(value / 2) * 2);
@@ -32,7 +34,7 @@ export default function App() {
   const [selectedModel, setSelectedModel] = useState(() => localStorage.getItem('ove:model') || 'realesr-general-x4v3');
   const [profile, setProfile] = useState<OutputProfileId>(() => {
     const saved = localStorage.getItem('ove:profile');
-    return saved === 'hd' || saved === '4k' ? saved : 'full_hd';
+    return saved === 'hd' || saved === '4k' || saved === '60fps' ? saved : 'full_hd';
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
@@ -62,14 +64,16 @@ export default function App() {
   const enhancedVideoRef = useRef<HTMLVideoElement>(null);
   const previewRequestRef = useRef<number | null>(null);
   const cancelRequestedRef = useRef(false);
+  const automaticDownloadRef = useRef<string | null>(null);
   const chosen = models.find((model) => model.key === selectedModel) || models.find((model) => !model.unsupported) || models[0];
   const visibleModels = filter === 'all' ? models : models.filter((model) => model.downloaded && !model.unsupported);
   const frameAfter = video?.afterPreview;
-  const canProcess = Boolean(video && !busy && !downloadKey);
+  const canProcess = Boolean(video && !busy && !downloadKey && !chosen?.unsupported);
   const dimensions = useMemo(() => video ? `${video.width} × ${video.height}` : '—', [video]);
   const completedPercent = video?.outputUrl ? 100 : totalFrames ? Math.min(100, completedFrames * 100 / totalFrames) : 0;
   const timelineBackground = `linear-gradient(90deg, #4d9e86 0 ${completedPercent}%, #26384a ${completedPercent}%)`;
-  const currentFrameIndex = video ? Math.min(Math.max(0, Math.floor(playbackTime * (video.fps || 24))), totalFrames ? totalFrames - 1 : Number.MAX_SAFE_INTEGER) : 0;
+  const previewFps = profile === '60fps' ? 60 : video?.fps || 24;
+  const currentFrameIndex = video ? Math.min(Math.max(0, Math.floor(playbackTime * previewFps)), totalFrames ? totalFrames - 1 : Number.MAX_SAFE_INTEGER) : 0;
   const enhancedFrameIsCurrent = Boolean(frameAfter && (!busy || (video?.afterPreviewFrameIndex ?? 0) === currentFrameIndex));
 
   const refresh = useCallback(async () => {
@@ -81,16 +85,29 @@ export default function App() {
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    if (profile !== '60fps' || !models.length) return;
+    const rife = models.find((model) => model.key === 'rife-60fps');
+    if (!rife) return;
+    setSelectedModel(rife.key);
+    if (rife.downloaded || rife.unsupported || downloadKey || automaticDownloadRef.current === rife.key) return;
+    void beginAutomaticDownload(rife);
+  }, [profile, models, downloadKey]);
+  useEffect(() => {
+    if (profile !== '60fps' && selectedModel === 'rife-60fps') setSelectedModel('realesr-general-x4v3');
+  }, [profile, selectedModel]);
   useEffect(() => { localStorage.setItem('ove:model', selectedModel); }, [selectedModel]);
   useEffect(() => { localStorage.setItem('ove:profile', profile); }, [profile]);
   useEffect(() => {
     if (!models.length) return;
     const active = models.find((model) => model.key === selectedModel);
-    if (active?.unsupported) {
+    if (active?.unsupported && profile !== '60fps') {
       setSelectedModel(models.find((model) => !model.unsupported)?.key || models[0]?.key);
       setStatus(`${active.name} is not supported on this machine. Switched to a compatible model.`);
+    } else if (active?.unsupported) {
+      setStatus(`${active.name} is not supported on this machine. ${active.unsupported}`);
     }
-  }, [models, selectedModel]);
+  }, [models, selectedModel, profile]);
   useEffect(() => { localStorage.setItem('ove:restore-last-video', String(restoreLastVideo)); }, [restoreLastVideo]);
   useEffect(() => { localStorage.setItem('ove:theme', theme); }, [theme]);
   useEffect(() => { localStorage.setItem('ove:reduce-motion', String(reduceMotion)); }, [reduceMotion]);
@@ -151,8 +168,8 @@ export default function App() {
   }, [continueAfterDownload, downloadKey, chosen, video]);
   useEffect(() => window.ove.onEvent((event) => {
     if (event.event === 'model_progress') { setDownloadProgress(event.percent); setStatus(event.status); }
-    if (event.event === 'model_downloaded') { setModels(event.models); setDownloadKey(null); setStatus('Model downloaded and ready'); }
-    if (event.event === 'model_error') { setDownloadKey(null); setModal({ title: 'Model download failed', message: event.error, kind: 'error' }); }
+    if (event.event === 'model_downloaded') { automaticDownloadRef.current = null; setModels(event.models); setDownloadKey(null); setStatus('Model downloaded and ready'); }
+    if (event.event === 'model_error') { automaticDownloadRef.current = null; setDownloadKey(null); setModal({ title: 'Model download failed', message: event.error, kind: 'error' }); }
     if (event.event === 'process_progress' && !cancelRequestedRef.current) {
       setBusy(true); setProgress(event.percent); setStatus(event.status);
       const count = event.status?.includes('inference') && /\b(\d+)\s*\/\s*(\d+)\b/.exec(event.status);
@@ -205,7 +222,7 @@ export default function App() {
       previewRequestRef.current = null;
       return;
     }
-    const frameIndex = Math.min(Math.max(0, Math.floor(playbackTime * (video.fps || 24))), totalFrames - 1);
+    const frameIndex = Math.min(Math.max(0, Math.floor(playbackTime * (profile === '60fps' ? 60 : video.fps || 24))), totalFrames - 1);
     if (frameIndex >= completedFrames) {
       previewRequestRef.current = null;
       setVideo((current) => current && current.afterPreview && current.afterPreviewFrameIndex !== frameIndex
@@ -223,7 +240,7 @@ export default function App() {
         previewRequestRef.current = null;
       }
     }).catch(() => { previewRequestRef.current = null; setPreviewLookupFailed(true); });
-  }, [busy, video?.path, video?.outputUrl, video?.fps, playbackTime, completedFrames, totalFrames]);
+  }, [busy, profile, video?.path, video?.outputUrl, video?.fps, playbackTime, completedFrames, totalFrames]);
 
   async function importVideo() {
     const path = await window.ove.chooseVideo();
@@ -259,10 +276,30 @@ export default function App() {
       setModal({ title: `${model.name} is not supported`, message: model.unsupported, kind: 'error' });
       return;
     }
+    if (model.engine === 'rife') {
+      setProfile('60fps');
+      setSelectedModel(model.key);
+      if (!model.downloaded) void beginAutomaticDownload(model);
+      return;
+    }
+    if (profile === '60fps') setProfile('full_hd');
     setSelectedModel(model.key);
     if (model.downloaded) return;
     setModal({ title: `Download ${model.name}?`, message: `This model needs about ${model.size} of disk space. It will be saved to the project's models folder and selected automatically once ready.` });
     (window as any).__pendingModel = model;
+  }
+
+  async function beginAutomaticDownload(model: Model) {
+    if (model.unsupported || model.downloaded || automaticDownloadRef.current === model.key) return;
+    automaticDownloadRef.current = model.key;
+    setSelectedModel(model.key);
+    setDownloadKey(model.key); setDownloadProgress(0); setStatus(`Downloading ${model.name}…`);
+    try { await window.ove.request('download_model', { key: model.key }); }
+    catch (error) {
+      automaticDownloadRef.current = null;
+      setDownloadKey(null);
+      setModal({ title: 'Model download failed', message: String(error), kind: 'error' });
+    }
   }
 
   async function confirmModelDownload() {
@@ -468,7 +505,7 @@ export default function App() {
           <div className="model-filter"><button className={filter === 'all' ? 'selected' : ''} onClick={() => setFilter('all')}>All models</button><button className={filter === 'ready' ? 'selected' : ''} onClick={() => setFilter('ready')}>Downloaded</button></div>
           <div className="model-list">{visibleModels.map((model) => <button className={`model-card ${selectedModel === model.key ? 'active' : ''} ${model.unsupported ? 'unsupported' : ''}`} key={model.key} onClick={() => requestModel(model)} title={model.unsupported || undefined}>
             <span className="model-icon">{model.unsupported ? <CircleAlert size={16} /> : model.downloaded ? <Check size={16} /> : <Download size={15} />}</span>
-            <span className="model-copy"><strong>{model.name}</strong><small>{model.unsupported ? 'Requires a stronger NVIDIA GPU' : model.description}</small></span>
+            <span className="model-copy"><strong>{model.name}</strong><small>{model.unsupported || model.description}</small></span>
             <span className={`model-state ${!model.unsupported && model.downloaded ? 'ready' : model.unsupported ? 'blocked' : ''}`}>{model.unsupported ? 'Unsupported' : model.downloaded ? 'Ready' : model.size}</span>
           </button>)}</div>
           {downloadKey && <div className="download-progress"><div><span>Downloading model</span><strong>{downloadProgress}%</strong></div><div className="progress-track"><i style={{ width: `${downloadProgress}%` }} /></div></div>}
@@ -479,7 +516,7 @@ export default function App() {
           <div className="segmented profile-segmented" role="group" aria-label="Output profile">
             {outputProfiles.map((item) => <button key={item.id} className={profile === item.id ? 'selected' : ''} onClick={() => setProfile(item.id)} disabled={busy} title={`${item.label} · ${item.dimensions}`}>{item.label}</button>)}
           </div>
-          <p className="resolution">{video ? `${outputDimensions(video, profile)} · preserves source aspect ratio` : 'Output resolution appears after import'}</p>
+          <p className="resolution">{profile === '60fps' ? video ? `${outputDimensions(video, profile)} · interpolated to 60 FPS` : 'Preserves source resolution · interpolates to 60 FPS' : video ? `${outputDimensions(video, profile)} · preserves source aspect ratio` : 'Output resolution appears after import'}</p>
         </section>
         <section className="control-section engine-section">
           <div className="section-title"><span>Processing engine</span><ShieldCheck size={15} /></div>
