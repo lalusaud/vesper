@@ -12,6 +12,8 @@ models/*.pth
 models/*.safetensors
 models/*.download
 models/.validation_cache.json
+models/library-settings.json
+models/rife-ncnn-vulkan/
 engine/
 web-data/
 .env

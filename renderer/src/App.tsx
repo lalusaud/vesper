@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
-  Activity, ArrowLeft, Check, CircleAlert, Download, Film,
-  FolderOpen, Gauge, HardDrive, Info, LoaderCircle, Maximize2, Pause, Play, Plus,
+  Activity, ArrowLeft, Check, ChevronDown, CircleAlert, Download, Film,
+  FolderOpen, Gauge, HardDrive, Info, LoaderCircle, Maximize2, Pause, Play, Plus, Trash2,
   Settings, Settings2, ShieldCheck, Sparkles, Sun, Moon, Monitor, Upload, X,
 } from 'lucide-react';
 
-type Model = { key: string; name: string; description: string; size: string; estimatedBytes: number; downloaded: boolean; engine?: string; unsupported?: string | null };
+type ModelFile = { name: string; size: number; url: string };
+type Model = { key: string; name: string; description: string; bestFor: string; size: string; estimatedBytes: number; diskBytes: number; downloaded: boolean; enabled: boolean; engine?: string; unsupported?: string | null; minimumGpuMiB?: number; files: ModelFile[] };
 type Video = { path: string; mediaUrl: string; outputUrl?: string; outputPath?: string; name: string; width: number; height: number; fps: number; duration: number; hasAudio: boolean; preview?: string; afterPreview?: string; afterPreviewFrameIndex?: number };
-type Notice = { title: string; message: string; kind?: 'error' | 'success' };
-type SettingsSection = 'general' | 'appearance';
+type Notice = { title: string; message: string; kind?: 'error' | 'success'; action?: 'downloadModel' | 'deleteModel' };
+type SettingsSection = 'general' | 'appearance' | 'models';
 type OutputProfileId = 'hd' | 'full_hd' | '4k' | '60fps';
 const outputProfiles: { id: OutputProfileId; label: string; dimensions: string; width: number; height: number }[] = [
   { id: 'hd', label: 'HD', dimensions: '1280 × 720', width: 1280, height: 720 },
@@ -26,6 +27,7 @@ function outputDimensions(video: Video, profileId: OutputProfileId) {
 }
 
 const timecode = (seconds: number) => `${Math.floor(seconds / 60).toString().padStart(2, '0')}:${Math.floor(seconds % 60).toString().padStart(2, '0')}`;
+const formatStorage = (bytes: number) => bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(2)} GiB` : `${Math.round(bytes / 1024 ** 2)} MiB`;
 
 export default function App() {
   const [health, setHealth] = useState<any>(null);
@@ -38,6 +40,10 @@ export default function App() {
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
+  const [deleteKey, setDeleteKey] = useState<string | null>(null);
+  const [modelFilter, setModelFilter] = useState<'enabled' | 'disabled' | 'all'>('enabled');
+  const [modelInfoOpen, setModelInfoOpen] = useState(false);
+  const [modelSelectorOpen, setModelSelectorOpen] = useState(false);
   const [restoreLastVideo, setRestoreLastVideo] = useState(() => localStorage.getItem('ove:restore-last-video') !== 'false');
   const [theme, setTheme] = useState<'dark' | 'light' | 'system'>(() => {
     const saved = localStorage.getItem('ove:theme');
@@ -59,16 +65,27 @@ export default function App() {
   const [downloadProgress, setDownloadProgress] = useState(0);
   const [continueAfterDownload, setContinueAfterDownload] = useState(false);
   const [modal, setModal] = useState<Notice | null>(null);
-  const [filter, setFilter] = useState<'all' | 'ready'>('all');
   const sourceVideoRef = useRef<HTMLVideoElement>(null);
   const enhancedVideoRef = useRef<HTMLVideoElement>(null);
+  const modelSelectorRef = useRef<HTMLDivElement>(null);
   const previewRequestRef = useRef<number | null>(null);
   const cancelRequestedRef = useRef(false);
   const automaticDownloadRef = useRef<string | null>(null);
-  const chosen = models.find((model) => model.key === selectedModel) || models.find((model) => !model.unsupported) || models[0];
-  const visibleModels = filter === 'all' ? models : models.filter((model) => model.downloaded && !model.unsupported);
+  const enabledModels = models.filter((model) => model.enabled);
+  const selectableModels = enabledModels.filter((model) => !model.unsupported);
+  const managedModels = models.filter((model) => modelFilter === 'all' || (modelFilter === 'enabled' ? model.enabled : !model.enabled));
+  const chosen = enabledModels.find((model) => model.key === selectedModel) || enabledModels[0];
+  useEffect(() => setModelInfoOpen(false), [chosen?.key]);
+  useEffect(() => {
+    if (!modelSelectorOpen) return;
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      if (!modelSelectorRef.current?.contains(event.target as Node)) setModelSelectorOpen(false);
+    };
+    document.addEventListener('pointerdown', closeOnOutsideClick);
+    return () => document.removeEventListener('pointerdown', closeOnOutsideClick);
+  }, [modelSelectorOpen]);
   const frameAfter = video?.afterPreview;
-  const canProcess = Boolean(video && !busy && !downloadKey && !chosen?.unsupported);
+  const canProcess = Boolean(video && chosen && !busy && !downloadKey && !chosen.unsupported);
   const dimensions = useMemo(() => video ? `${video.width} × ${video.height}` : '—', [video]);
   const completedPercent = video?.outputUrl ? 100 : totalFrames ? Math.min(100, completedFrames * 100 / totalFrames) : 0;
   const timelineBackground = `linear-gradient(90deg, #4d9e86 0 ${completedPercent}%, #26384a ${completedPercent}%)`;
@@ -89,23 +106,37 @@ export default function App() {
     if (profile !== '60fps' || !models.length) return;
     const rife = models.find((model) => model.key === 'rife-60fps');
     if (!rife) return;
+    if (!rife.enabled) {
+      setProfile('full_hd');
+      setStatus('RIFE is disabled. Enable it in Settings → Models to use the 60 FPS profile.');
+      return;
+    }
     setSelectedModel(rife.key);
     if (rife.downloaded || rife.unsupported || downloadKey || automaticDownloadRef.current === rife.key) return;
     void beginAutomaticDownload(rife);
   }, [profile, models, downloadKey]);
   useEffect(() => {
-    if (profile !== '60fps' && selectedModel === 'rife-60fps') setSelectedModel('realesr-general-x4v3');
-  }, [profile, selectedModel]);
+    if (profile !== '60fps' && selectedModel === 'rife-60fps') {
+      setSelectedModel(enabledModels.find((model) => model.key !== 'rife-60fps')?.key || '');
+    }
+  }, [profile, selectedModel, models]);
+  useEffect(() => {
+    if (selectableModels.length && !selectableModels.some((model) => model.key === selectedModel)) {
+      setSelectedModel(selectableModels[0].key);
+    }
+  }, [models, selectedModel]);
   useEffect(() => { localStorage.setItem('ove:model', selectedModel); }, [selectedModel]);
   useEffect(() => { localStorage.setItem('ove:profile', profile); }, [profile]);
   useEffect(() => {
     if (!models.length) return;
     const active = models.find((model) => model.key === selectedModel);
-    if (active?.unsupported && profile !== '60fps') {
-      setSelectedModel(models.find((model) => !model.unsupported)?.key || models[0]?.key);
-      setStatus(`${active.name} is not supported on this machine. Switched to a compatible model.`);
-    } else if (active?.unsupported) {
-      setStatus(`${active.name} is not supported on this machine. ${active.unsupported}`);
+    if (active?.unsupported) {
+      const fallback = selectableModels[0];
+      setSelectedModel(fallback?.key || '');
+      if (profile === '60fps') setProfile('full_hd');
+      setStatus(fallback
+        ? `${active.name} is not supported on this machine. Switched to ${fallback.name}.`
+        : `${active.name} is not supported on this machine, and no supported enabled models are available.`);
     }
   }, [models, selectedModel, profile]);
   useEffect(() => { localStorage.setItem('ove:restore-last-video', String(restoreLastVideo)); }, [restoreLastVideo]);
@@ -175,6 +206,7 @@ export default function App() {
     if (event.event === 'model_progress') { setDownloadProgress(event.percent); setStatus(event.status); }
     if (event.event === 'model_downloaded') { automaticDownloadRef.current = null; setModels(event.models); setDownloadKey(null); setStatus('Model downloaded and ready'); }
     if (event.event === 'model_error') { automaticDownloadRef.current = null; setDownloadKey(null); setModal({ title: 'Model download failed', message: event.error, kind: 'error' }); }
+    if (event.event === 'models_changed' || event.event === 'model_deleted') setModels(event.models || []);
     if (event.event === 'process_progress' && !cancelRequestedRef.current) {
       setBusy(true); setProgress(event.percent); setStatus(event.status);
       const count = event.status?.includes('inference') && /\b(\d+)\s*\/\s*(\d+)\b/.exec(event.status);
@@ -277,6 +309,7 @@ export default function App() {
   const appliedTheme = theme === 'system' ? (systemIsLight ? 'light' : 'dark') : theme;
 
   function requestModel(model: Model) {
+    if (!model.enabled) return;
     if (model.unsupported) {
       setModal({ title: `${model.name} is not supported`, message: model.unsupported, kind: 'error' });
       return;
@@ -290,7 +323,63 @@ export default function App() {
     if (profile === '60fps') setProfile('full_hd');
     setSelectedModel(model.key);
     if (model.downloaded) return;
-    setModal({ title: `Download ${model.name}?`, message: `This model needs about ${model.size} of disk space. It will be saved to the project's models folder and selected automatically once ready.` });
+    setModal({ title: `Download ${model.name}?`, message: `This model needs about ${model.size} of disk space. It will be saved to the project's models folder and selected automatically once ready.`, action: 'downloadModel' });
+    (window as any).__pendingModel = model;
+  }
+
+  function handleModelSelectorKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
+    const options = modelSelectorRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]');
+    const isTrigger = event.currentTarget.hasAttribute('data-model-trigger');
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setModelSelectorOpen(false);
+      modelSelectorRef.current?.querySelector<HTMLButtonElement>('[data-model-trigger]')?.focus();
+      return;
+    }
+    if (isTrigger) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        setModelSelectorOpen(true);
+        requestAnimationFrame(() => {
+          const renderedOptions = modelSelectorRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]');
+          const selected = [...(renderedOptions || [])].find((option) => option.getAttribute('aria-selected') === 'true');
+          (selected || renderedOptions?.[0])?.focus();
+        });
+      }
+      return;
+    }
+    if (!options?.length || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const currentIndex = Number(event.currentTarget.dataset.modelIndex);
+    const nextIndex = event.key === 'Home' ? 0
+      : event.key === 'End' ? options.length - 1
+        : (currentIndex + (event.key === 'ArrowDown' ? 1 : options.length - 1)) % options.length;
+    options[nextIndex]?.focus();
+  }
+
+  async function downloadFromSettings(model: Model) {
+    if (model.downloaded || model.unsupported || downloadKey) return;
+    setDownloadKey(model.key); setDownloadProgress(0); setStatus(`Downloading ${model.name}…`);
+    try { await window.ove.request('download_model', { key: model.key }); }
+    catch (error) { setDownloadKey(null); setModal({ title: 'Model download failed', message: String(error), kind: 'error' }); }
+  }
+
+  async function changeModelEnabled(model: Model, enabled: boolean) {
+    try {
+      const result = await window.ove.request('set_model_enabled', { key: model.key, enabled });
+      setModels(result.models);
+      setStatus(`${model.name} ${enabled ? 'enabled' : 'disabled'}`);
+    } catch (error) {
+      setModal({ title: 'Could not update model', message: String(error), kind: 'error' });
+    }
+  }
+
+  function requestModelDelete(model: Model) {
+    setModal({
+      title: `Delete ${model.name}?`,
+      message: `Remove this model's downloaded files to free up to ${formatStorage(model.diskBytes || model.estimatedBytes)}. You can download it again later.`,
+      action: 'deleteModel',
+    });
     (window as any).__pendingModel = model;
   }
 
@@ -315,6 +404,25 @@ export default function App() {
     catch (error) { setDownloadKey(null); setModal({ title: 'Model download failed', message: String(error), kind: 'error' }); }
   }
 
+  async function confirmModelDelete() {
+    const model = (window as any).__pendingModel as Model | undefined;
+    setModal(null); delete (window as any).__pendingModel;
+    if (!model) return;
+    setDeleteKey(model.key);
+    try {
+      const result = await window.ove.request('delete_model', { key: model.key });
+      setModels(result.models);
+      if (selectedModel === model.key) {
+        if (model.key === 'rife-60fps') setProfile('full_hd');
+        const next = (result.models as Model[]).find((item) => item.enabled && item.key !== model.key);
+        setSelectedModel(next?.key || '');
+      }
+      setStatus(`${model.name} removed · ${formatStorage(result.freedBytes || 0)} freed`);
+    } catch (error) {
+      setModal({ title: 'Could not delete model', message: String(error), kind: 'error' });
+    } finally { setDeleteKey(null); }
+  }
+
   async function startProcess() {
     if (!video || busy) return;
     if (chosen?.unsupported) {
@@ -324,7 +432,7 @@ export default function App() {
     if (!chosen?.downloaded) {
       const model = chosen;
       if (!model) { setModal({ title: 'Choose a model', message: 'Select an AI model before starting processing.', kind: 'error' }); return; }
-      setModal({ title: `Download ${model.name}?`, message: `This model needs about ${model.size} of disk space. Download it now to continue.` });
+      setModal({ title: `Download ${model.name}?`, message: `This model needs about ${model.size} of disk space. Download it now to continue.`, action: 'downloadModel' });
       (window as any).__pendingModel = model;
       setContinueAfterDownload(true);
       return;
@@ -344,7 +452,7 @@ export default function App() {
     setVideo((current) => current ? { ...current, outputUrl: undefined, outputPath: undefined, afterPreview: undefined, afterPreviewFrameIndex: undefined } : current);
     setCompletedFrames(0); setTotalFrames(0);
     setBusy(true); setProgress(0); setStatus('Starting enhancement…');
-    try { await window.ove.request('start_process', { source: video.path, output, model: selectedModel, profile }); }
+    try { await window.ove.request('start_process', { source: video.path, output, model: chosen.key, profile }); }
     catch (error) { setBusy(false); setModal({ title: 'Could not start processing', message: String(error), kind: 'error' }); }
   }
 
@@ -423,12 +531,13 @@ export default function App() {
         <div className="settings-nav">
           <button className={settingsSection === 'general' ? 'active' : ''} onClick={() => setSettingsSection('general')}><Gauge size={15} /> General</button>
           <button className={settingsSection === 'appearance' ? 'active' : ''} onClick={() => setSettingsSection('appearance')}><Sun size={15} /> Appearance</button>
+          <button className={settingsSection === 'models' ? 'active' : ''} onClick={() => setSettingsSection('models')}><Sparkles size={15} /> Models</button>
         </div>
       </aside>
       <div className="settings-content">
-        <div className="settings-breadcrumb"><span>Settings</span><b>›</b><strong>{settingsSection === 'general' ? 'General' : 'Appearance'}</strong></div>
+        <div className="settings-breadcrumb"><span>Settings</span><b>›</b><strong>{settingsSection === 'general' ? 'General' : settingsSection === 'appearance' ? 'Appearance' : 'Models'}</strong></div>
         <div className="settings-body">
-          <div className="settings-title"><span className="settings-title-icon">{settingsSection === 'general' ? <Gauge size={16} /> : <Sun size={16} />}</span><h1>{settingsSection === 'general' ? 'General' : 'Appearance'}</h1></div>
+          <div className="settings-title"><span className="settings-title-icon">{settingsSection === 'general' ? <Gauge size={16} /> : settingsSection === 'appearance' ? <Sun size={16} /> : <Sparkles size={16} />}</span><h1>{settingsSection === 'general' ? 'General' : settingsSection === 'appearance' ? 'Appearance' : 'Models'}</h1></div>
           {settingsSection === 'general' ? <>
             <section className="settings-card">
               <div className="setting-row">
@@ -443,7 +552,7 @@ export default function App() {
               </div>
             </section>
             <p className="settings-footnote">Your preferences are saved on this device.</p>
-          </> : <>
+          </> : settingsSection === 'appearance' ? <>
             <section className="settings-card appearance-card">
               <div className="setting-row theme-row">
                 <div className="setting-copy"><strong>Theme</strong><span>Choose how Vesper looks.</span></div>
@@ -460,6 +569,44 @@ export default function App() {
             </section>
             <div className="theme-preview"><div className={`theme-preview-window ${appliedTheme}`}><span /><span /><span /></div><div><strong>{theme === 'system' ? 'System theme' : `${theme[0].toUpperCase()}${theme.slice(1)} theme`}</strong><span>{theme === 'system' ? `Following your device setting · currently ${appliedTheme}` : 'Applied across the app'}</span></div></div>
             <p className="settings-footnote">Appearance preferences are saved on this device.</p>
+          </> : <>
+            <div className="models-intro">
+              <p>Choose which models appear in the editor, download models to this device, or remove unused weights to reclaim space.</p>
+              <div className="models-library-location"><HardDrive size={14} /> Library: {health?.modelsDirectory || 'project/models'}</div>
+              <div className="models-library-summary">{enabledModels.length} enabled · {models.filter((model) => model.downloaded).length} downloaded</div>
+            </div>
+            <div className="model-library-filter" role="group" aria-label="Filter models">
+              <button className={modelFilter === 'enabled' ? 'selected' : ''} onClick={() => setModelFilter('enabled')}>Enabled <span>{enabledModels.length}</span></button>
+              <button className={modelFilter === 'disabled' ? 'selected' : ''} onClick={() => setModelFilter('disabled')}>Disabled <span>{models.length - enabledModels.length}</span></button>
+              <button className={modelFilter === 'all' ? 'selected' : ''} onClick={() => setModelFilter('all')}>All models</button>
+            </div>
+            <div className="managed-model-list">
+              {managedModels.length ? managedModels.map((model) => <article className={`managed-model-card ${!model.enabled ? 'is-disabled' : ''}`} key={model.key}>
+                <div className="managed-model-head">
+                  <div className="managed-model-title"><h2>{model.name}</h2><button className="managed-model-info" title={`Best for: ${model.bestFor}`} aria-label={`Best for ${model.name}: ${model.bestFor}`}><Info size={15} /></button><span className={`model-status-pill ${model.downloaded ? 'is-ready' : ''}`}>{model.downloaded ? 'Downloaded' : model.unsupported ? 'Unavailable here' : 'Not downloaded'}</span></div>
+                  <label className="model-enable-control"><span>{model.enabled ? 'Enabled' : 'Disabled'}</span><button className={`switch ${model.enabled ? 'on' : ''}`} role="switch" aria-checked={model.enabled} aria-label={`${model.enabled ? 'Disable' : 'Enable'} ${model.name}`} onClick={() => void changeModelEnabled(model, !model.enabled)}><i /></button></label>
+                </div>
+                <p className="managed-model-description">{model.description}</p>
+                <div className="managed-model-best"><strong>Best for</strong><p>{model.bestFor}</p></div>
+                <div className="managed-model-specs">
+                  <span>Engine <strong>{model.engine === 'seedvr2' ? 'SeedVR2' : model.engine === 'rife' ? 'RIFE' : 'Real-ESRGAN'}</strong></span>
+                  <span>Download <strong>{model.size}</strong></span>
+                  {model.minimumGpuMiB ? <span>Minimum VRAM <strong>{Math.ceil(model.minimumGpuMiB / 1024)} GiB</strong></span> : null}
+                  {model.downloaded ? <span>Installed <strong>{formatStorage(model.diskBytes)}</strong></span> : null}
+                </div>
+                {model.unsupported && <p className="managed-model-warning"><CircleAlert size={14} /> {model.unsupported}</p>}
+                <details className="managed-model-files"><summary>Model files and sources</summary>
+                  <ul>{model.files.map((file) => <li key={file.name}><span>{file.name} · {formatStorage(file.size)}</span><a href={file.url} target="_blank" rel="noreferrer">Source</a></li>)}</ul>
+                </details>
+                {downloadKey === model.key && <div className="download-progress"><div><span>Downloading {model.name}</span><strong>{downloadProgress}%</strong></div><div className="progress-track"><i style={{ width: `${downloadProgress}%` }} /></div></div>}
+                <div className="managed-model-actions">
+                  {model.downloaded
+                    ? <button className="quiet-button danger-action" disabled={Boolean(deleteKey || busy)} onClick={() => requestModelDelete(model)}><Trash2 size={15} /> {deleteKey === model.key ? 'Deleting…' : 'Delete download'}</button>
+                    : <button className="primary" disabled={Boolean(downloadKey || model.unsupported || busy)} onClick={() => void downloadFromSettings(model)}><Download size={15} /> {downloadKey === model.key ? 'Downloading…' : `Download · ${model.size}`}</button>}
+                </div>
+              </article>) : <div className="models-empty">No {modelFilter} models. Change the filter to see the model library.</div>}
+            </div>
+            <p className="settings-footnote">Models are stored in the project models folder. Disabling a model hides it from the editor but keeps its downloaded files.</p>
           </>}
         </div>
       </div>
@@ -506,15 +653,28 @@ export default function App() {
       <aside className="control-panel">
         <div className="panel-heading"><span className="eyebrow">ENHANCEMENT</span><Settings2 size={17} /></div>
         <section className="control-section">
-          <div className="section-title"><span>AI model</span><button className="text-icon" title="About model downloads" onClick={() => setModal({ title: 'Model library', message: `Models are stored locally in ${health?.modelsDirectory || 'models/'}. Downloaded models are marked as ready. SeedVR2 diffusion models additionally need an NVIDIA GPU with enough memory; their availability is detected automatically.` })}><Info size={14} /></button></div>
-          <div className="model-filter"><button className={filter === 'all' ? 'selected' : ''} onClick={() => setFilter('all')}>All models</button><button className={filter === 'ready' ? 'selected' : ''} onClick={() => setFilter('ready')}>Downloaded</button></div>
-          <div className="model-list">{visibleModels.map((model) => <button className={`model-card ${selectedModel === model.key ? 'active' : ''} ${model.unsupported ? 'unsupported' : ''}`} key={model.key} onClick={() => requestModel(model)} title={model.unsupported || undefined}>
-            <span className="model-icon">{model.unsupported ? <CircleAlert size={16} /> : model.downloaded ? <Check size={16} /> : <Download size={15} />}</span>
-            <span className="model-copy"><strong>{model.name}</strong><small>{model.unsupported || model.description}</small></span>
-            <span className={`model-state ${!model.unsupported && model.downloaded ? 'ready' : model.unsupported ? 'blocked' : ''}`}>{model.unsupported ? 'Unsupported' : model.downloaded ? 'Ready' : model.size}</span>
-          </button>)}</div>
-          {downloadKey && <div className="download-progress"><div><span>Downloading model</span><strong>{downloadProgress}%</strong></div><div className="progress-track"><i style={{ width: `${downloadProgress}%` }} /></div></div>}
-          <div className="storage-note"><HardDrive size={13} /> Stored in project/models</div>
+          <div className="section-title"><span>AI model</span><button className="text-icon" title="Manage models" aria-label="Manage models" onClick={() => openSettings('models')}><Settings2 size={14} /></button></div>
+          {chosen ? <>
+            <div className={`selected-model-card ${chosen.unsupported ? 'unsupported' : ''}`}>
+              <span className="model-icon">{chosen.downloaded ? <Check size={16} /> : chosen.unsupported ? <CircleAlert size={16} /> : <Download size={15} />}</span>
+              <span className="model-copy"><strong>{chosen.name}</strong><small>{chosen.downloaded ? 'Ready to process' : chosen.unsupported || chosen.description}</small></span>
+              <div className={`model-info-wrap ${modelInfoOpen ? 'is-open' : ''}`}>
+                <button className="model-info-button" type="button" aria-label={`What is ${chosen.name} best for?`} aria-expanded={modelInfoOpen} aria-describedby="selected-model-best-for" onClick={() => setModelInfoOpen((open) => !open)}><Info size={15} /></button>
+                <span className="model-info-tooltip" id="selected-model-best-for" role="tooltip">Best for: {chosen.bestFor}</span>
+              </div>
+            </div>
+            <div className={`model-selector-wrap ${modelSelectorOpen ? 'is-open' : ''}`} ref={modelSelectorRef}>
+              <button className="model-selector" type="button" data-model-trigger aria-haspopup="listbox" aria-expanded={modelSelectorOpen} aria-label="Choose a supported enabled AI model" disabled={busy} onClick={() => setModelSelectorOpen((open) => !open)} onKeyDown={handleModelSelectorKeyDown}>
+                <span>{chosen.name}{chosen.downloaded ? '' : ` · ${chosen.size}`}</span><ChevronDown size={16} />
+              </button>
+              {modelSelectorOpen && <div className="model-selector-menu" role="listbox" aria-label="Supported enabled AI models">
+                {selectableModels.map((model, index) => <button className="model-selector-option" type="button" role="option" aria-selected={model.key === chosen.key} data-model-index={index} key={model.key} onClick={() => { requestModel(model); setModelSelectorOpen(false); }} onKeyDown={handleModelSelectorKeyDown}>
+                  <span>{model.name}</span><small>{model.downloaded ? 'Downloaded' : model.size}</small>{model.key === chosen.key && <Check size={14} />}
+                </button>)}
+              </div>}
+            </div>
+            <button className="manage-models-link" onClick={() => openSettings('models')}>Manage models and downloads <span>›</span></button>
+          </> : <div className="no-enabled-models"><span>No models enabled</span><button className="manage-models-link" onClick={() => openSettings('models')}>Enable models in Settings <span>›</span></button></div>}
         </section>
         <section className="control-section sizing-section">
           <div className="section-title"><span>Profiles</span><span className="subtle">{outputProfiles.find((item) => item.id === profile)?.dimensions}</span></div>
@@ -539,12 +699,13 @@ export default function App() {
       </aside>
     </section>}
 
-    {modal && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setModal(null); }}><section className="modal">
+    {modal && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !modal.action) setModal(null); }}><section className="modal">
       <button className="modal-close" onClick={() => { setModal(null); setContinueAfterDownload(false); delete (window as any).__pendingModel; }}><X size={17} /></button>
-      <div className={`modal-icon ${modal.kind || ''}`}>{modal.kind === 'error' ? <CircleAlert size={20} /> : modal.kind === 'success' ? <Check size={20} /> : <Download size={20} />}</div>
+      <div className={`modal-icon ${modal.kind || ''}`}>{modal.kind === 'error' ? <CircleAlert size={20} /> : modal.kind === 'success' ? <Check size={20} /> : modal.action === 'deleteModel' ? <Trash2 size={20} /> : <Download size={20} />}</div>
       <h2>{modal.title}</h2><p>{modal.message}</p>
-      <div className="modal-actions"><button className="quiet-button" onClick={() => { setModal(null); setContinueAfterDownload(false); delete (window as any).__pendingModel; }}>{modal.title.startsWith('Download ') ? 'Cancel' : 'Close'}</button>
-        {modal.title.startsWith('Download ') && <button className="primary" onClick={() => void confirmModelDownload()}><Download size={15} /> Download model</button>}
+      <div className="modal-actions"><button className="quiet-button" onClick={() => { setModal(null); setContinueAfterDownload(false); delete (window as any).__pendingModel; }}>{modal.action ? 'Cancel' : 'Close'}</button>
+        {modal.action === 'downloadModel' && <button className="primary" onClick={() => void confirmModelDownload()}><Download size={15} /> Download model</button>}
+        {modal.action === 'deleteModel' && <button className="primary danger-confirm" onClick={() => void confirmModelDelete()}><Trash2 size={15} /> Delete download</button>}
       </div>
     </section></div>}
   </main>;

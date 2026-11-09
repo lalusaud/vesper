@@ -16,8 +16,9 @@ from .core.backends import RealESRGANBackend, RIFEBackend, SeedVR2Backend
 from .core.cancellation import ProcessingCancelled
 from .core.engine_setup import DEFAULT_ENGINE_REPO, DEFAULT_SEEDVR2_REPO, gpu_memory_info
 from .core.model_catalog import (
-    MODELS, MODELS_DIR, download_model, format_size, get_model,
-    model_is_downloaded, seedvr2_unsupported_reason, rife_unsupported_reason,
+    MODELS, MODELS_DIR, delete_model_download, download_model, enabled_models,
+    format_size, get_model, model_disk_bytes, model_is_downloaded, set_model_enabled,
+    seedvr2_unsupported_reason, rife_unsupported_reason,
 )
 from .core.probe import check_compatibility, probe_video
 from .core.pipeline import VideoPipeline
@@ -30,6 +31,8 @@ _event_subscribers: set[queue.Queue] = set()
 _web_server_mode = False
 _active_preview_dir: Path | None = None
 _active_job: dict | None = None
+_model_download_lock = threading.Lock()
+_model_downloads: set[str] = set()
 
 
 def send(message: dict) -> None:
@@ -66,13 +69,19 @@ def unsubscribe_events(subscriber: queue.Queue) -> None:
 
 def _models() -> list[dict]:
     detected, detail, gpu_memory_mib = gpu_memory_info()
+    enabled = enabled_models(MODELS_DIR)
     entries = []
     for model in MODELS:
         unsupported = rife_unsupported_reason() if model.engine == "rife" else seedvr2_unsupported_reason(model, detected, detail, gpu_memory_mib)
         entries.append({"key": model.key, "name": model.name, "description": model.description,
+                        "bestFor": model.best_for or model.description,
                         "engine": model.engine, "unsupported": unsupported,
                         "estimatedBytes": model.estimated_bytes, "size": format_size(model.estimated_bytes),
-                        "downloaded": model_is_downloaded(model, MODELS_DIR)})
+                        "downloaded": model_is_downloaded(model, MODELS_DIR),
+                        "diskBytes": model_disk_bytes(model, MODELS_DIR), "enabled": enabled[model.key],
+                        "minimumGpuMiB": model.minimum_gpu_mib,
+                        "files": [{"name": weight.filename, "size": weight.estimated_bytes, "url": weight.url}
+                                  for weight in model.weights]})
     return entries
 
 
@@ -143,6 +152,24 @@ def _handle(method: str, params: dict):
                     "model": _active_job["model"], "profile": _active_job["profile"],
                     "percent": _active_job["percent"], "status": _active_job["status"],
                     "completedFrames": _active_job["completedFrames"], "totalFrames": _active_job["totalFrames"]}
+    if method == "set_model_enabled":
+        model = get_model(str(params["key"]))
+        enabled = set_model_enabled(model.key, bool(params["enabled"]), MODELS_DIR)
+        models = _models()
+        send({"event": "models_changed", "models": models})
+        return {"models": models, "enabled": enabled[model.key]}
+    if method == "delete_model":
+        model = get_model(str(params["key"]))
+        with _preview_lock:
+            if _active_job and _active_job.get("model") == model.key:
+                raise RuntimeError("This model is being used by the active processing job and cannot be deleted yet.")
+        with _model_download_lock:
+            if model.key in _model_downloads:
+                raise RuntimeError("This model is currently downloading and cannot be deleted yet.")
+        freed = delete_model_download(model, MODELS_DIR)
+        models = _models()
+        send({"event": "model_deleted", "key": model.key, "models": models, "freedBytes": freed})
+        return {"models": models, "freedBytes": freed}
     if method == "download_model":
         key = params["key"]
         model = next((item for item in MODELS if item.key == key), None)
@@ -151,6 +178,10 @@ def _handle(method: str, params: dict):
         unsupported = rife_unsupported_reason() if model.engine == "rife" else None
         if unsupported:
             raise RuntimeError(unsupported)
+        with _model_download_lock:
+            if key in _model_downloads:
+                return {"started": False, "alreadyDownloading": True}
+            _model_downloads.add(key)
         def work():
             try:
                 download_model(model, MODELS_DIR,
@@ -158,6 +189,9 @@ def _handle(method: str, params: dict):
                 send({"event": "model_downloaded", "key": key, "models": _models()})
             except Exception as error:
                 send({"event": "model_error", "key": key, "error": str(error)})
+            finally:
+                with _model_download_lock:
+                    _model_downloads.discard(key)
         threading.Thread(target=work, daemon=True).start()
         return {"started": True}
     if method == "start_process":
@@ -169,6 +203,8 @@ def _handle(method: str, params: dict):
         if profile not in OUTPUT_PROFILES:
             raise ValueError(f"Unknown output profile: {profile}")
         model = get_model(params["model"])
+        if not enabled_models(MODELS_DIR).get(model.key, True):
+            raise ValueError(f"{model.name} is disabled. Enable it in Settings → Models before processing.")
         if profile == "60fps" and model.engine != "rife":
             raise ValueError("The 60 FPS profile requires the RIFE model.")
         if model.engine == "rife" and profile != "60fps":

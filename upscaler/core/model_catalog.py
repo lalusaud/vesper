@@ -4,10 +4,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import hashlib
+import json
 import os
 import platform
 import shutil
 import tempfile
+import threading
 import zipfile
 from urllib.request import urlopen
 
@@ -27,6 +29,7 @@ class Model:
     weights: tuple[Weight, ...]
     engine: str = "realesrgan"
     minimum_gpu_mib: int = 0
+    best_for: str = ""
 
     @property
     def estimated_bytes(self) -> int:
@@ -45,43 +48,49 @@ RIFE_ARCHIVES = {
 MODELS = (
     Model("rife-60fps", "RIFE 60 FPS", "Frame interpolation · keeps source resolution", (
         Weight("rife-ncnn-vulkan.zip", "https://github.com/nihui/rife-ncnn-vulkan/releases/tag/20221029", 416 * MIB),
-    ), engine="rife"),
+    ), engine="rife", best_for="Increasing frame rate to 60 FPS while keeping the source resolution; ideal for smoother motion."),
     Model("realesr-general-x4v3", "Real-ESRGAN General x4 v3", "General footage · compact · recommended", (
         Weight("realesr-general-x4v3.pth", "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth", 17 * MIB),
         Weight("realesr-general-wdn-x4v3.pth", "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-wdn-x4v3.pth", 17 * MIB),
-    )),
+    ), best_for="Everyday live-action footage, faces, and landscapes. A compact, balanced choice for general upscaling."),
     Model("realesr-animevideov3", "Real-ESRGAN AnimeVideo v3", "Animation/video · lightweight", (
         Weight("realesr-animevideov3.pth", "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-animevideov3.pth", 3 * MIB),
-    )),
+    ), best_for="Anime, cartoons, and other clean animation, especially when speed and a small model matter."),
     Model("RealESRGAN_x4plus", "Real-ESRGAN x4plus", "General restoration · larger model", (
         Weight("RealESRGAN_x4plus.pth", "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth", 67 * MIB),
-    )),
+    ), best_for="Live-action footage needing stronger detail reconstruction than the compact general model."),
     Model("RealESRNet_x4plus", "RealESRNet x4plus", "General restoration · smoother output", (
         Weight("RealESRNet_x4plus.pth", "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.1/RealESRNet_x4plus.pth", 67 * MIB),
-    )),
+    ), best_for="A smoother, more conservative restoration when you want less aggressive texture sharpening."),
     Model("RealESRGAN_x4plus_anime_6B", "Real-ESRGAN Anime 6B", "Anime artwork · compact", (
         Weight("RealESRGAN_x4plus_anime_6B.pth", "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth", 18 * MIB),
-    )),
+    ), best_for="Anime artwork and cel-shaded animation."),
     Model("seedvr2-3b-fp8", "SeedVR2 3B FP8", "Diffusion restoration · one-step · recommended", (
         Weight("seedvr2_ema_3b_fp8_e4m3fn.safetensors", "https://huggingface.co/numz/SeedVR2_comfyUI/resolve/main/seedvr2_ema_3b_fp8_e4m3fn.safetensors", 3391544696),
         Weight("ema_vae_fp16.safetensors", "https://huggingface.co/numz/SeedVR2_comfyUI/resolve/main/ema_vae_fp16.safetensors", 501324814),
-    ), engine="seedvr2", minimum_gpu_mib=8 * 1024),
+    ), engine="seedvr2", minimum_gpu_mib=8 * 1024,
+       best_for="General video restoration with a balance of quality, speed, and GPU memory use."),
     Model("seedvr2-3b-fp16", "SeedVR2 3B FP16", "Diffusion restoration · higher precision · slower", (
         Weight("seedvr2_ema_3b_fp16.safetensors", "https://huggingface.co/numz/SeedVR2_comfyUI/resolve/main/seedvr2_ema_3b_fp16.safetensors", 6783018808),
         Weight("ema_vae_fp16.safetensors", "https://huggingface.co/numz/SeedVR2_comfyUI/resolve/main/ema_vae_fp16.safetensors", 501324814),
-    ), engine="seedvr2", minimum_gpu_mib=10 * 1024),
+    ), engine="seedvr2", minimum_gpu_mib=10 * 1024,
+       best_for="General footage where FP16 precision is preferred and additional processing time is acceptable."),
     Model("seedvr2-7b-fp8", "SeedVR2 7B FP8", "Diffusion restoration · flagship quality · slowest", (
         Weight("seedvr2_ema_7b_fp8_e4m3fn_mixed_block35_fp16.safetensors", "https://huggingface.co/AInVFX/SeedVR2_comfyUI/resolve/main/seedvr2_ema_7b_fp8_e4m3fn_mixed_block35_fp16.safetensors", 8466296338),
         Weight("ema_vae_fp16.safetensors", "https://huggingface.co/numz/SeedVR2_comfyUI/resolve/main/ema_vae_fp16.safetensors", 501324814),
-    ), engine="seedvr2", minimum_gpu_mib=12 * 1024),
+    ), engine="seedvr2", minimum_gpu_mib=12 * 1024,
+       best_for="Complex or heavily degraded footage when the larger 7B restoration model is worth the extra runtime."),
     Model("seedvr2-7b-fp16", "SeedVR2 7B FP16", "Diffusion restoration · maximum fidelity · very slow", (
         Weight("seedvr2_ema_7b_fp16.safetensors", "https://huggingface.co/numz/SeedVR2_comfyUI/resolve/main/seedvr2_ema_7b_fp16.safetensors", 16479334424),
         Weight("ema_vae_fp16.safetensors", "https://huggingface.co/numz/SeedVR2_comfyUI/resolve/main/ema_vae_fp16.safetensors", 501324814),
-    ), engine="seedvr2", minimum_gpu_mib=18 * 1024),
+    ), engine="seedvr2", minimum_gpu_mib=18 * 1024,
+       best_for="High-end restoration when maximum precision is the priority and the GPU has sufficient VRAM."),
 )
 
 # Keep downloaded weights in the application's project-local model library.
 MODELS_DIR = Path(__file__).resolve().parents[2] / "models"
+MODEL_SETTINGS_FILE = "library-settings.json"
+_model_settings_lock = threading.Lock()
 
 
 def get_model(key: str) -> Model:
@@ -116,6 +125,69 @@ def model_is_downloaded(model: Model, models_dir: str | Path = MODELS_DIR) -> bo
         return binary.is_file() and (runtime / "rife-v4.6" / "flownet.param").is_file() and (runtime / "rife-v4.6" / "flownet.bin").is_file()
     directory = model_weight_dir(models_dir)
     return all((directory / weight.filename).is_file() and (directory / weight.filename).stat().st_size > 1024 for weight in model.weights)
+
+
+def enabled_models(models_dir: str | Path = MODELS_DIR) -> dict[str, bool]:
+    """Read model availability preferences; an unset model defaults to enabled."""
+    settings_path = model_weight_dir(models_dir) / MODEL_SETTINGS_FILE
+    try:
+        preferences = json.loads(settings_path.read_text(encoding="utf-8")).get("enabled", {})
+    except (OSError, ValueError, AttributeError):
+        preferences = {}
+    if not isinstance(preferences, dict):
+        preferences = {}
+    return {model.key: bool(preferences.get(model.key, True)) for model in MODELS}
+
+
+def set_model_enabled(key: str, enabled: bool, models_dir: str | Path = MODELS_DIR) -> dict[str, bool]:
+    model = get_model(key)
+    with _model_settings_lock:
+        current = enabled_models(models_dir)
+        current[model.key] = bool(enabled)
+        directory = model_weight_dir(models_dir)
+        directory.mkdir(parents=True, exist_ok=True)
+        settings_path = directory / MODEL_SETTINGS_FILE
+        temporary = settings_path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps({"enabled": current}, indent=2, sort_keys=True), encoding="utf-8")
+        temporary.replace(settings_path)
+        return current
+
+
+def model_disk_bytes(model: Model, models_dir: str | Path = MODELS_DIR) -> int:
+    directory = model_weight_dir(models_dir)
+    if model.engine == "rife":
+        runtime = directory / "rife-ncnn-vulkan"
+        return sum(path.stat().st_size for path in runtime.rglob("*") if path.is_file()) if runtime.is_dir() else 0
+    return sum(path.stat().st_size for weight in model.weights
+               if (path := directory / weight.filename).is_file())
+
+
+def delete_model_download(model: Model | str, models_dir: str | Path = MODELS_DIR) -> int:
+    """Remove one model's files without deleting weight files shared with another installed model."""
+    model = get_model(model) if isinstance(model, str) else model
+    directory = model_weight_dir(models_dir)
+    freed = 0
+    if model.engine == "rife":
+        runtime = directory / "rife-ncnn-vulkan"
+        freed = model_disk_bytes(model, directory)
+        shutil.rmtree(runtime, ignore_errors=True)
+        return freed
+    for weight in model.weights:
+        path = directory / weight.filename
+        shared_installed = any(
+            other.key != model.key
+            and any(other_weight.filename == weight.filename for other_weight in other.weights)
+            and model_is_downloaded(other, directory)
+            for other in MODELS
+        )
+        if not shared_installed and path.is_file():
+            freed += path.stat().st_size
+            path.unlink(missing_ok=True)
+        partial = path.with_suffix(path.suffix + ".download")
+        if partial.exists():
+            freed += partial.stat().st_size
+            partial.unlink(missing_ok=True)
+    return freed
 
 
 def format_size(byte_count: int) -> str:
