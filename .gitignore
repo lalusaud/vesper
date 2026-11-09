@@ -9,7 +9,9 @@ __pycache__/
 outputs/
 work/
 models/*.pth
+models/*.safetensors
 models/*.download
+models/.validation_cache.json
 engine/
 web-data/
 .env

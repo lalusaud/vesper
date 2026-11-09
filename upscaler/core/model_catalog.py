@@ -19,6 +19,8 @@ class Model:
     name: str
     description: str
     weights: tuple[Weight, ...]
+    engine: str = "realesrgan"
+    minimum_gpu_mib: int = 0
 
     @property
     def estimated_bytes(self) -> int:
@@ -43,6 +45,22 @@ MODELS = (
     Model("RealESRGAN_x4plus_anime_6B", "Real-ESRGAN Anime 6B", "Anime artwork · compact", (
         Weight("RealESRGAN_x4plus_anime_6B.pth", "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth", 18 * MIB),
     )),
+    Model("seedvr2-3b-fp8", "SeedVR2 3B FP8", "Diffusion restoration · one-step · recommended", (
+        Weight("seedvr2_ema_3b_fp8_e4m3fn.safetensors", "https://huggingface.co/numz/SeedVR2_comfyUI/resolve/main/seedvr2_ema_3b_fp8_e4m3fn.safetensors", 3391544696),
+        Weight("ema_vae_fp16.safetensors", "https://huggingface.co/numz/SeedVR2_comfyUI/resolve/main/ema_vae_fp16.safetensors", 501324814),
+    ), engine="seedvr2", minimum_gpu_mib=8 * 1024),
+    Model("seedvr2-3b-fp16", "SeedVR2 3B FP16", "Diffusion restoration · higher precision · slower", (
+        Weight("seedvr2_ema_3b_fp16.safetensors", "https://huggingface.co/numz/SeedVR2_comfyUI/resolve/main/seedvr2_ema_3b_fp16.safetensors", 6783018808),
+        Weight("ema_vae_fp16.safetensors", "https://huggingface.co/numz/SeedVR2_comfyUI/resolve/main/ema_vae_fp16.safetensors", 501324814),
+    ), engine="seedvr2", minimum_gpu_mib=10 * 1024),
+    Model("seedvr2-7b-fp8", "SeedVR2 7B FP8", "Diffusion restoration · flagship quality · slowest", (
+        Weight("seedvr2_ema_7b_fp8_e4m3fn_mixed_block35_fp16.safetensors", "https://huggingface.co/AInVFX/SeedVR2_comfyUI/resolve/main/seedvr2_ema_7b_fp8_e4m3fn_mixed_block35_fp16.safetensors", 8466296338),
+        Weight("ema_vae_fp16.safetensors", "https://huggingface.co/numz/SeedVR2_comfyUI/resolve/main/ema_vae_fp16.safetensors", 501324814),
+    ), engine="seedvr2", minimum_gpu_mib=12 * 1024),
+    Model("seedvr2-7b-fp16", "SeedVR2 7B FP16", "Diffusion restoration · maximum fidelity · very slow", (
+        Weight("seedvr2_ema_7b_fp16.safetensors", "https://huggingface.co/numz/SeedVR2_comfyUI/resolve/main/seedvr2_ema_7b_fp16.safetensors", 16479334424),
+        Weight("ema_vae_fp16.safetensors", "https://huggingface.co/numz/SeedVR2_comfyUI/resolve/main/ema_vae_fp16.safetensors", 501324814),
+    ), engine="seedvr2", minimum_gpu_mib=18 * 1024),
 )
 
 # Keep downloaded weights in the application's project-local model library.
@@ -53,7 +71,21 @@ def get_model(key: str) -> Model:
     try:
         return next(model for model in MODELS if model.key == key)
     except StopIteration as exc:
-        raise ValueError(f"Unknown Real-ESRGAN model: {key}") from exc
+        raise ValueError(f"Unknown AI model: {key}") from exc
+
+
+def seedvr2_unsupported_reason(model: Model, detected: bool, detail: str, gpu_memory_mib: int) -> str | None:
+    """Explain why a SeedVR2 model cannot run on this machine, or None when it can."""
+    if model.engine != "seedvr2":
+        return None
+    if not detected:
+        return (f"SeedVR2 requires an NVIDIA CUDA GPU ({detail}). "
+                "The Real-ESRGAN models also work on CPU and macOS.")
+    if gpu_memory_mib and gpu_memory_mib < model.minimum_gpu_mib:
+        required = model.minimum_gpu_mib / 1024
+        return (f"SeedVR2 needs at least {required:.0f} GiB of GPU memory "
+                f"({gpu_memory_mib // 1024} GiB detected) — {detail}.")
+    return None
 
 
 def model_weight_dir(models_dir: str | Path = MODELS_DIR) -> Path:
