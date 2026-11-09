@@ -8,6 +8,7 @@ from threading import Event
 from .probe import probe_video
 from .backends import VideoBackend, Progress, Preview, CHECKPOINT_CHUNK_FRAMES
 from .cancellation import ProcessingCancelled
+from .profiles import profile_output_size
 
 def _run_mux(command: list[str], cancel_event: Event | None) -> subprocess.CompletedProcess:
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -52,12 +53,12 @@ class VideoPipeline:
             last_error = f"Attempted {attempted}: " + (result.stderr or result.stdout)[-2000:]
         raise RuntimeError("FFmpeg audio mux failed: " + last_error)
 
-    def process(self, source: Path, output: Path, scale: int, progress: Progress,
+    def process(self, source: Path, output: Path, profile: str, progress: Progress,
                 preview: Preview | None = None, cancel_event: Event | None = None) -> Path:
         if cancel_event and cancel_event.is_set(): raise ProcessingCancelled("Processing cancelled by user")
-        if scale not in (2, 4): raise ValueError("Scale must be 2× or 4×")
         info = probe_video(source, self.ffprobe)
         if info.fps <= 0: raise ValueError("Could not determine input frame rate")
+        output_width, output_height, scale = profile_output_size(info.width, info.height, profile)
         output.parent.mkdir(parents=True, exist_ok=True)
         work = output.parent / f".{output.stem}_frames"
         checkpoint_dir = work / "chunks"
@@ -72,7 +73,10 @@ class VideoPipeline:
             "output": str(output.resolve()),
             "backend": type(self.backend).__qualname__,
             "model": getattr(self.backend, "model_name", None),
+            "profile": profile,
             "scale": scale,
+            "output_width": output_width,
+            "output_height": output_height,
             "width": info.width,
             "height": info.height,
             "fps": info.fps,
@@ -99,7 +103,13 @@ class VideoPipeline:
             # Real-ESRGAN video inference writes an MP4 directly; consume that movie when present.
             backend_video = next(iter(sorted(work.glob("*.mp4"))), None)
             if backend_video:
-                self._mux(["-i", str(backend_video)], ["-c:v", "copy"], source, partial_output, cancel_event)
+                backend_info = probe_video(backend_video, self.ffprobe)
+                if (backend_info.width, backend_info.height) == (output_width, output_height):
+                    video_args = ["-c:v", "copy"]
+                else:
+                    video_args = ["-vf", f"scale={output_width}:{output_height}:flags=lanczos",
+                                  "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"]
+                self._mux(["-i", str(backend_video)], video_args, source, partial_output, cancel_event)
                 os.replace(partial_output, output)
                 progress(100, "Export complete")
                 completed = True
@@ -121,7 +131,8 @@ class VideoPipeline:
                 shutil.copy2(frame, normalized / f"frame{idx:08d}{frame.suffix.lower()}")
             ext = frames[0].suffix.lower()
             self._mux(["-framerate", f"{info.fps:.8f}", "-i", str(normalized / f"frame%08d{ext}")],
-                      ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"],
+                      ["-vf", f"scale={output_width}:{output_height}:flags=lanczos",
+                       "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"],
                       source, partial_output, cancel_event)
             if cancel_event and cancel_event.is_set(): raise ProcessingCancelled("Processing cancelled by user")
             os.replace(partial_output, output)

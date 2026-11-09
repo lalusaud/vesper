@@ -5,7 +5,8 @@ A local-first desktop MVP for Windows, macOS, and Linux. The primary desktop she
 ## Features
 
 - Import common video formats, inspect dimensions, frame rate, duration, and audio presence.
-- 2× or 4× Real-ESRGAN video inference through the upstream project's script.
+- HD (1280×720), Full HD (1920×1080), and 4K (3840×2160) output profiles, fitted to each source's aspect ratio.
+- Real-ESRGAN video inference, scaled to fit the selected output profile.
 - Selectable official video models with downloaded/not-downloaded status and a size confirmation before fetching weights.
 - Progress reporting and MP4/H.264 export with source audio stream copied when present.
 - Before/after video playback with a seekable timeline; completed frames are marked in green and seeking into that range loads the corresponding enhanced preview frame. The full enhanced video compares in sync after export.
@@ -88,7 +89,7 @@ docker compose --profile spark up -d
 Open `http://<server-tailscale-name-or-ip>:5174` from any device in your tailnet. Names resolve through the tailnet's MagicDNS. The app has no login, so every tailnet member can use it (tailnet-ACL-restrict this if needed). The API port itself is never published; remote browser traffic still reaches the API through the container-internal proxy on loopback only.
 
 
-Real-ESRGAN processing checkpoints every 120 frames (about four seconds at 30 fps). If the app or browser service stops unexpectedly, restart it and start the same source, model, scale, and output path again to reuse completed chunks. The browser remembers the pending output path; in the desktop app, keep the same export path to resume. Manually cancelling a job removes its checkpoints.
+Real-ESRGAN processing checkpoints every 120 frames (about four seconds at 30 fps). If the app or browser service stops unexpectedly, restart it and start the same source, model, profile, and output path again to reuse completed chunks. The browser remembers the pending output path; in the desktop app, keep the same export path to resume. Manually cancelling a job removes its checkpoints.
 
 Stop the command with Ctrl+C when finished. Use `npm run dev` to launch the native desktop app.
 
@@ -177,7 +178,7 @@ python -m upscaler.app
 python -m pytest
 ```
 
-For a short sample, choose a source with audio and export to MP4. The output is H.264 at CRF 18 with original audio copied when possible. Frames are processed sequentially by upstream inference; expect long runtimes and large output dimensions at 4×. The preview compares representative stills and is not a synchronized playback viewer.
+For a short sample, choose a source with audio and export to MP4. The output is H.264 at CRF 18 with original audio copied when possible. Frames are processed sequentially by upstream inference; higher output profiles take longer and use more memory. The preview compares representative stills and is not a synchronized playback viewer.
 
 ## Architecture
 
@@ -195,7 +196,7 @@ For a short sample, choose a source with audio and export to MP4. The output is 
 - Windows, macOS, and Linux use the same Electron/React UI and FFmpeg workflow. Inference acceleration depends on the platform: NVIDIA CUDA on compatible Windows/Linux systems, Apple MPS on supported Apple Silicon systems, or CPU fallback.
 - DGX Spark GB10 is ARM64. The slim Spark profile installs CUDA PyTorch aarch64 wheels at first run and was smoke-tested on GB10 hardware (sm_121 is served by the wheels' Blackwell forward-compatible kernels); the NGC fallback profile reuses the NVIDIA PyTorch container's preinstalled stack instead. Long-running throughput on Spark still needs validation before production use.
 - FFmpeg export currently uses `libx264`; ensure the installed FFmpeg build includes it. Audio is stream-copied, so an unusual source audio codec may not fit MP4; transcode audio or choose a different container if muxing fails.
-- The backend selects `realesr-general-x4v3` for general scenes. This upstream model has a native 4× output scale; the requested 2× output is generated with the script's output scaling option. Review upstream documentation and test output quality on representative footage.
+- The backend selects `realesr-general-x4v3` for general scenes. The model has a native 4× output scale; Vesper adjusts its output to fit the selected HD, Full HD, or 4K profile while retaining the source aspect ratio. Actual dimensions can be slightly smaller than the profile bounds for non-16:9 sources.
 
 ## Licensing
 

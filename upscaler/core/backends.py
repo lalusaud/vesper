@@ -43,7 +43,7 @@ def parse_engine_progress(line: str) -> tuple[int, str] | None:
 class VideoBackend(ABC):
     name: str
     @abstractmethod
-    def run(self, source: Path, frames_dir: Path, scale: int, progress: Progress,
+    def run(self, source: Path, frames_dir: Path, scale: float, progress: Progress,
             preview: Preview | None = None, checkpoint_dir: Path | None = None) -> None: ...
 
 class RealESRGANBackend(VideoBackend):
@@ -76,7 +76,7 @@ class RealESRGANBackend(VideoBackend):
         if process and process.poll() is None:
             process.terminate()
 
-    def run(self, source: Path, frames_dir: Path, scale: int, progress: Progress,
+    def run(self, source: Path, frames_dir: Path, scale: float, progress: Progress,
             preview: Preview | None = None, checkpoint_dir: Path | None = None) -> None:
         if self.cancel_event.is_set():
             raise ProcessingCancelled("Processing cancelled by user")
@@ -147,13 +147,13 @@ class RealESRGANBackend(VideoBackend):
 class RIFEBackend(VideoBackend):
     """Future extension point; not yet implemented."""
     name = "RIFE (planned)"
-    def run(self, source: Path, frames_dir: Path, scale: int, progress: Progress,
+    def run(self, source: Path, frames_dir: Path, scale: float, progress: Progress,
             preview: Preview | None = None, checkpoint_dir: Path | None = None) -> None:
         raise NotImplementedError("RIFE frame interpolation is planned for a later milestone.")
 
 class TemporalRestorationBackend(VideoBackend):
     """Future extension point for temporal denoising/restoration."""
     name = "Temporal restoration (planned)"
-    def run(self, source: Path, frames_dir: Path, scale: int, progress: Progress,
+    def run(self, source: Path, frames_dir: Path, scale: float, progress: Progress,
             preview: Preview | None = None, checkpoint_dir: Path | None = None) -> None:
         raise NotImplementedError("Temporal restoration is planned for a later milestone.")

@@ -18,6 +18,7 @@ from ..core.pipeline import VideoPipeline
 from ..core.probe import check_compatibility, probe_video
 from ..core.model_catalog import MODELS, MODELS_DIR, download_model, format_size, model_is_downloaded
 from ..core.engine_setup import DEFAULT_ENGINE_REPO
+from ..core.profiles import OUTPUT_PROFILES, profile_output_size
 
 
 class Worker(QObject):
@@ -25,9 +26,9 @@ class Worker(QObject):
     done = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, pipeline, source, output, scale):
+    def __init__(self, pipeline, source, output, profile):
         super().__init__()
-        self.pipeline, self.source, self.output, self.scale = pipeline, source, output, scale
+        self.pipeline, self.source, self.output, self.profile = pipeline, source, output, profile
 
     def run(self):
         try:
@@ -35,7 +36,7 @@ class Worker(QObject):
             if hasattr(backend, "prepare"):
                 backend.prepare(lambda percent, status: self.progress.emit(round(percent * 0.65), status))
             result = self.pipeline.process(
-                self.source, self.output, self.scale,
+                self.source, self.output, self.profile,
                 lambda percent, status: self.progress.emit(65 + round(percent * 0.35), status),
             )
             self.done.emit(str(result))
@@ -266,12 +267,13 @@ class MainWindow(QMainWindow):
         side.addWidget(self.model_hint)
         self._refresh_model_list()
         side.addWidget(self._separator())
-        side.addWidget(self._label("OUTPUT SCALE"))
-        self.scale = QComboBox()
-        self.scale.addItem("200%  ·  2×", 2)
-        self.scale.addItem("400%  ·  4×", 4)
-        self.scale.currentIndexChanged.connect(self._update_output_dimensions)
-        side.addWidget(self.scale)
+        side.addWidget(self._label("PROFILES"))
+        self.profile = QComboBox()
+        for profile in OUTPUT_PROFILES.values():
+            self.profile.addItem(f"{profile.name}  ·  {profile.width} × {profile.height}", profile.key)
+        self.profile.setCurrentIndex(1)
+        self.profile.currentIndexChanged.connect(self._update_output_dimensions)
+        side.addWidget(self.profile)
         self.dimensions = QLabel("Output dimensions appear after video import")
         self.dimensions.setObjectName("muted")
         self.dimensions.setWordWrap(True)
@@ -475,8 +477,9 @@ class MainWindow(QMainWindow):
     def _update_output_dimensions(self, *_):
         if hasattr(self, "_source_dimensions"):
             width, height = self._source_dimensions
-            scale = int(self.scale.currentData())
-            self.dimensions.setText(f"{width * scale} × {height * scale} px after upscale")
+            profile = str(self.profile.currentData())
+            output_width, output_height, _ = profile_output_size(width, height, profile)
+            self.dimensions.setText(f"{output_width} × {output_height} px · preserves source aspect ratio")
 
     def pick_backend_folder(self):
         folder = QFileDialog.getExistingDirectory(self, "Locate Real-ESRGAN engine", str(Path.home()))
@@ -547,7 +550,7 @@ class MainWindow(QMainWindow):
         self.engine_status.setText("●  Setting up AI engine if needed")
         pipeline = VideoPipeline(RealESRGANBackend(backend_dir, model_name=model.key))
         self.thread = QThread(self)
-        self.worker = Worker(pipeline, self.source, self.output, int(self.scale.currentData()))
+        self.worker = Worker(pipeline, self.source, self.output, str(self.profile.currentData()))
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.progress.connect(self.on_progress)

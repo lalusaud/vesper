@@ -9,6 +9,19 @@ type Model = { key: string; name: string; description: string; size: string; est
 type Video = { path: string; mediaUrl: string; outputUrl?: string; outputPath?: string; name: string; width: number; height: number; fps: number; duration: number; hasAudio: boolean; preview?: string; afterPreview?: string; afterPreviewFrameIndex?: number };
 type Notice = { title: string; message: string; kind?: 'error' | 'success' };
 type SettingsSection = 'general' | 'appearance';
+type OutputProfileId = 'hd' | 'full_hd' | '4k';
+const outputProfiles: { id: OutputProfileId; label: string; dimensions: string; width: number; height: number }[] = [
+  { id: 'hd', label: 'HD', dimensions: '1280 × 720', width: 1280, height: 720 },
+  { id: 'full_hd', label: 'Full HD', dimensions: '1920 × 1080', width: 1920, height: 1080 },
+  { id: '4k', label: '4K', dimensions: '3840 × 2160', width: 3840, height: 2160 },
+];
+
+function outputDimensions(video: Video, profileId: OutputProfileId) {
+  const profile = outputProfiles.find((item) => item.id === profileId) || outputProfiles[1];
+  const factor = Math.min(profile.width / video.width, profile.height / video.height);
+  const even = (value: number) => Math.max(2, Math.floor(value / 2) * 2);
+  return `${even(video.width * factor)} × ${even(video.height * factor)} px`;
+}
 
 const timecode = (seconds: number) => `${Math.floor(seconds / 60).toString().padStart(2, '0')}:${Math.floor(seconds % 60).toString().padStart(2, '0')}`;
 
@@ -17,7 +30,10 @@ export default function App() {
   const [video, setVideo] = useState<Video | null>(null);
   const [models, setModels] = useState<Model[]>([]);
   const [selectedModel, setSelectedModel] = useState(() => localStorage.getItem('ove:model') || 'realesr-general-x4v3');
-  const [scale, setScale] = useState<2 | 4>(() => localStorage.getItem('ove:scale') === '4' ? 4 : 2);
+  const [profile, setProfile] = useState<OutputProfileId>(() => {
+    const saved = localStorage.getItem('ove:profile');
+    return saved === 'hd' || saved === '4k' ? saved : 'full_hd';
+  });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
   const [restoreLastVideo, setRestoreLastVideo] = useState(() => localStorage.getItem('ove:restore-last-video') !== 'false');
@@ -66,7 +82,7 @@ export default function App() {
 
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => { localStorage.setItem('ove:model', selectedModel); }, [selectedModel]);
-  useEffect(() => { localStorage.setItem('ove:scale', String(scale)); }, [scale]);
+  useEffect(() => { localStorage.setItem('ove:profile', profile); }, [profile]);
   useEffect(() => { localStorage.setItem('ove:restore-last-video', String(restoreLastVideo)); }, [restoreLastVideo]);
   useEffect(() => { localStorage.setItem('ove:theme', theme); }, [theme]);
   useEffect(() => { localStorage.setItem('ove:reduce-motion', String(reduceMotion)); }, [reduceMotion]);
@@ -89,7 +105,7 @@ export default function App() {
         setBusy(true); setCancelRequested(false); cancelRequestedRef.current = false;
         setProgress(active.percent || 0); setStatus(active.status || 'Processing video…');
         setCompletedFrames(active.completedFrames || 0); setTotalFrames(active.totalFrames || 0);
-        setScale(active.scale || 2); setSelectedModel(active.model || 'realesr-general-x4v3');
+        setProfile(active.profile || 'full_hd'); setSelectedModel(active.model || 'realesr-general-x4v3');
       }
       const sourcePath = active?.source || localStorage.getItem('ove:active-source') || (localStorage.getItem('ove:restore-last-video') !== 'false' ? localStorage.getItem('ove:last-source') : null);
       if (!sourcePath) return;
@@ -159,7 +175,7 @@ export default function App() {
       });
       setModal({ title: 'Export complete', message: window.ove.isBrowser ? 'Enhanced video is ready. Use “Download enhanced video” in the clip row to save it to your computer.' : `Enhanced video saved to:\n${event.output}`, kind: 'success' });
     }
-    if (event.event === 'process_error') { setBusy(false); setCancelRequested(false); cancelRequestedRef.current = false; setStatus('Processing stopped. Start again to resume completed chunks.'); setModal({ title: 'Processing failed', message: `${event.error}\n\nCompleted chunks are retained when available. Start again with the same source, model, scale, and output path to resume.`, kind: 'error' }); }
+    if (event.event === 'process_error') { setBusy(false); setCancelRequested(false); cancelRequestedRef.current = false; setStatus('Processing stopped. Start again to resume completed chunks.'); setModal({ title: 'Processing failed', message: `${event.error}\n\nCompleted chunks are retained when available. Start again with the same source, model, profile, and output path to resume.`, kind: 'error' }); }
     if (event.event === 'process_cancelled') {
       setBusy(false); setCancelRequested(false); cancelRequestedRef.current = false;
       setCompletedFrames(0); setTotalFrames(0); setStatus('Processing cancelled');
@@ -270,7 +286,7 @@ export default function App() {
     setVideo((current) => current ? { ...current, outputUrl: undefined, outputPath: undefined, afterPreview: undefined, afterPreviewFrameIndex: undefined } : current);
     setCompletedFrames(0); setTotalFrames(0);
     setBusy(true); setProgress(0); setStatus('Starting enhancement…');
-    try { await window.ove.request('start_process', { source: video.path, output, model: selectedModel, scale }); }
+    try { await window.ove.request('start_process', { source: video.path, output, model: selectedModel, profile }); }
     catch (error) { setBusy(false); setModal({ title: 'Could not start processing', message: String(error), kind: 'error' }); }
   }
 
@@ -358,10 +374,9 @@ export default function App() {
           {settingsSection === 'general' ? <>
             <section className="settings-card">
               <div className="setting-row">
-                <div className="setting-copy"><strong>Default output scale</strong><span>Used when you start a new enhancement.</span></div>
-                <div className="setting-segmented" role="group" aria-label="Default output scale">
-                  <button className={scale === 2 ? 'selected' : ''} onClick={() => setScale(2)} disabled={busy}>2×</button>
-                  <button className={scale === 4 ? 'selected' : ''} onClick={() => setScale(4)} disabled={busy}>4×</button>
+                <div className="setting-copy"><strong>Default output profile</strong><span>Used when you start a new enhancement.</span></div>
+                <div className="setting-segmented" role="group" aria-label="Default output profile">
+                  {outputProfiles.map((item) => <button key={item.id} className={profile === item.id ? 'selected' : ''} onClick={() => setProfile(item.id)} disabled={busy}>{item.label}</button>)}
                 </div>
               </div>
               <div className="setting-row">
@@ -444,9 +459,11 @@ export default function App() {
           <div className="storage-note"><HardDrive size={13} /> Stored in project/models</div>
         </section>
         <section className="control-section sizing-section">
-          <div className="section-title"><span>Output size</span><span className="subtle">{scale}×</span></div>
-          <div className="segmented"><button className={scale === 2 ? 'selected' : ''} onClick={() => setScale(2)}>2×</button><button className={scale === 4 ? 'selected' : ''} onClick={() => setScale(4)}>4×</button></div>
-          <p className="resolution">{video ? `${video.width * scale} × ${video.height * scale} px` : 'Resolution will appear after import'}</p>
+          <div className="section-title"><span>Profiles</span><span className="subtle">{outputProfiles.find((item) => item.id === profile)?.dimensions}</span></div>
+          <div className="segmented profile-segmented" role="group" aria-label="Output profile">
+            {outputProfiles.map((item) => <button key={item.id} className={profile === item.id ? 'selected' : ''} onClick={() => setProfile(item.id)} disabled={busy} title={`${item.label} · ${item.dimensions}`}>{item.label}</button>)}
+          </div>
+          <p className="resolution">{video ? `${outputDimensions(video, profile)} · preserves source aspect ratio` : 'Output resolution appears after import'}</p>
         </section>
         <section className="control-section engine-section">
           <div className="section-title"><span>Processing engine</span><ShieldCheck size={15} /></div>
