@@ -136,7 +136,10 @@ def _handle(method: str, params: dict):
         with _preview_lock:
             if not _active_job:
                 return {"active": False}
-            return {"active": True, "source": _active_job["source"], "output": _active_job["output"],
+            output_exists = Path(_active_job["output"]).is_file()
+            completed = bool(_active_job.get("completed") and output_exists)
+            return {"active": not completed, "completed": completed,
+                    "source": _active_job["source"], "output": _active_job["output"],
                     "model": _active_job["model"], "profile": _active_job["profile"],
                     "percent": _active_job["percent"], "status": _active_job["status"],
                     "completedFrames": _active_job["completedFrames"], "totalFrames": _active_job["totalFrames"]}
@@ -180,6 +183,7 @@ def _handle(method: str, params: dict):
             _active_preview_dir = preview_dir
             _active_job = job
         def work():
+            global _active_preview_dir, _active_job
             try:
                 model_key = params["model"]
                 model = get_model(model_key)
@@ -221,7 +225,13 @@ def _handle(method: str, params: dict):
                 VideoPipeline(backend).process(source, output, profile,
                     report_progress,
                     preview=preview_ready, cancel_event=job["cancel_event"])
-                send({"event": "process_done", "output": str(output), "preview": _preview(output)})
+                with _preview_lock:
+                    job["completed"] = True
+                    job["status"] = "Export complete"
+                    job["percent"] = 100
+                # Avoid delaying completion on an optional JPEG thumbnail
+                # decode. The output video itself supplies the comparison view.
+                send({"event": "process_done", "output": str(output), "preview": None})
             except ProcessingCancelled:
                 output.unlink(missing_ok=True)
                 send({"event": "process_cancelled"})

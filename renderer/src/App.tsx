@@ -152,6 +152,11 @@ export default function App() {
           setVideo({ ...result, mediaUrl, outputUrl, outputPath: outputUrl ? localStorage.getItem('ove:last-output') || undefined : undefined });
           setPlaybackTime(0); setIsPlaying(false);
           if (active?.active) setStatus(active.status || 'Processing video…');
+          else if (outputUrl) {
+            setBusy(false); setProgress(100); setStatus('Export complete');
+            localStorage.removeItem('ove:active-source');
+            localStorage.removeItem('ove:pending-output');
+          }
         }
       } catch (error) {
         if (mounted && active?.active) setStatus(`Processing is still active; could not restore its preview: ${String(error)}`);
