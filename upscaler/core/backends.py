@@ -17,7 +17,7 @@ from .probe import probe_video
 Progress = Callable[[int, str], None]
 Preview = Callable[[Path], None]
 CHECKPOINT_CHUNK_FRAMES = 120
-SEEDVR2_PREVIEW_FILTER = "scale=w='min(1280,iw)':h=-2"
+SEEDVR2_PREVIEW_MAX_SIZE = (1280, 720)
 
 STRUCTURED_PROGRESS_PATTERN = re.compile(r"OVE-PROGRESS:\s*(\{.*\})")
 
@@ -167,6 +167,7 @@ def seedvr2_command(python: str, repo: Path, source: Path, output: Path, checkpo
 
 
 def seedvr2_chunk_previews(chunks_dir: Path, live_preview_dir: Path, first_enhanced: Path,
+                           source_width: int, source_height: int,
                            preview: Preview | None, state: dict, cursor: int) -> int:
     """Extract preview JPEGs from finalized SeedVR2 checkpoint chunks.
 
@@ -181,11 +182,14 @@ def seedvr2_chunk_previews(chunks_dir: Path, live_preview_dir: Path, first_enhan
     if not entries:
         return cursor
     live_preview_dir.mkdir(parents=True, exist_ok=True)
+    preview_width = min(source_width, SEEDVR2_PREVIEW_MAX_SIZE[0])
+    preview_height = min(source_height, SEEDVR2_PREVIEW_MAX_SIZE[1])
+    preview_filter = f"scale={preview_width}:{preview_height}:force_original_aspect_ratio=decrease"
     for chunk_file in entries:
         pattern = str(live_preview_dir / "%08d.jpg")
         result = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                                  "-i", str(chunk_file),
-                                 "-vf", SEEDVR2_PREVIEW_FILTER,
+                                 "-vf", preview_filter,
                                  "-q:v", "5", "-start_number", str(cursor), pattern],
                                 capture_output=True, text=True, check=False)
         written = 0
@@ -205,7 +209,8 @@ def seedvr2_chunk_previews(chunks_dir: Path, live_preview_dir: Path, first_enhan
     return cursor
 
 
-def seedvr2_output_previews(output: Path, live_preview_dir: Path, start: int, fps: float) -> int:
+def seedvr2_output_previews(output: Path, live_preview_dir: Path, start: int, fps: float,
+                            source_width: int, source_height: int) -> int:
     """Extract the remaining preview JPEGs straight from the finished output.
 
     SeedVR2-CLI deletes its checkpoint chunks as soon as the final video is
@@ -214,11 +219,14 @@ def seedvr2_output_previews(output: Path, live_preview_dir: Path, start: int, fp
     lands on index `start`."""
     live_preview_dir.mkdir(parents=True, exist_ok=True)
     pattern = str(live_preview_dir / "%08d.jpg")
+    preview_width = min(source_width, SEEDVR2_PREVIEW_MAX_SIZE[0])
+    preview_height = min(source_height, SEEDVR2_PREVIEW_MAX_SIZE[1])
+    preview_filter = f"scale={preview_width}:{preview_height}:force_original_aspect_ratio=decrease"
     # Aim between `start-1` and `start` so rounding can never swallow frame `start`.
     seek_seconds = max(0.0, (start - 0.5) / fps)
     result = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
                              "-ss", f"{seek_seconds:.6f}", "-i", str(output),
-                             "-vf", SEEDVR2_PREVIEW_FILTER,
+                             "-vf", preview_filter,
                              "-q:v", "5", "-start_number", str(start), pattern],
                             capture_output=True, text=True, check=False)
     written = 0
@@ -303,7 +311,8 @@ class SeedVR2Backend(VideoBackend):
                 if chunks_dir.is_dir():
                     try:
                         preview_state["cursor"] = seedvr2_chunk_previews(
-                            chunks_dir, live_preview_dir, first_enhanced, preview,
+                            chunks_dir, live_preview_dir, first_enhanced,
+                            info.width, info.height, preview,
                             preview_state, preview_state["cursor"])
                         report_preview_progress()
                     except Exception:
@@ -350,7 +359,8 @@ class SeedVR2Backend(VideoBackend):
         if chunks_dir.is_dir():
             try:
                 preview_state["cursor"] = seedvr2_chunk_previews(
-                    chunks_dir, live_preview_dir, first_enhanced, preview,
+                    chunks_dir, live_preview_dir, first_enhanced,
+                    info.width, info.height, preview,
                     preview_state, preview_state["cursor"])
                 report_preview_progress()
             except Exception:
@@ -358,7 +368,8 @@ class SeedVR2Backend(VideoBackend):
         if preview_state["cursor"] < total_frames:
             try:
                 preview_state["cursor"] = seedvr2_output_previews(
-                    output, live_preview_dir, preview_state["cursor"], info.fps)
+                    output, live_preview_dir, preview_state["cursor"], info.fps,
+                    info.width, info.height)
                 report_preview_progress()
                 if preview and not preview_state["sent"] and preview_state["cursor"]:
                     preview(first_enhanced)
