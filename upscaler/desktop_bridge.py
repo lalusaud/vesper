@@ -21,6 +21,7 @@ from .core.model_catalog import (
 )
 from .core.probe import check_compatibility, probe_video
 from .core.pipeline import VideoPipeline
+from .core.profiles import OUTPUT_PROFILES
 
 _write_lock = threading.Lock()
 _preview_lock = threading.Lock()
@@ -136,7 +137,7 @@ def _handle(method: str, params: dict):
             if not _active_job:
                 return {"active": False}
             return {"active": True, "source": _active_job["source"], "output": _active_job["output"],
-                    "model": _active_job["model"], "scale": _active_job["scale"],
+                    "model": _active_job["model"], "profile": _active_job["profile"],
                     "percent": _active_job["percent"], "status": _active_job["status"],
                     "completedFrames": _active_job["completedFrames"], "totalFrames": _active_job["totalFrames"]}
     if method == "download_model":
@@ -158,18 +159,21 @@ def _handle(method: str, params: dict):
         with _preview_lock:
             if _active_job is not None:
                 raise RuntimeError("A video is already being processed. Wait for it to finish or cancel it before starting another job.")
+        profile = params.get("profile", "full_hd")
+        if profile not in OUTPUT_PROFILES:
+            raise ValueError(f"Unknown output profile: {profile}")
         source, output = Path(params["source"]), Path(params["output"])
         preview_dir = output.parent / f".{output.stem}_live_preview"
         shutil.rmtree(preview_dir, ignore_errors=True)
         job = {"cancel_event": threading.Event(), "backend": None, "source": str(source), "output": str(output),
-               "model": params["model"], "scale": int(params["scale"]), "percent": 0,
+               "model": params["model"], "profile": profile, "percent": 0,
                "status": "Starting enhancement…", "completedFrames": 0, "totalFrames": 0}
         with _preview_lock:
             _active_preview_dir = preview_dir
             _active_job = job
         def work():
             try:
-                model_key, scale = params["model"], int(params["scale"])
+                model_key = params["model"]
                 model = get_model(model_key)
                 if model.engine == "seedvr2":
                     unsupported = seedvr2_unsupported_reason(model, *gpu_memory_info())
@@ -201,7 +205,7 @@ def _handle(method: str, params: dict):
                     preview = _preview(frame_path)
                     if preview:
                         send({"event": "process_preview", "preview": preview})
-                VideoPipeline(backend).process(source, output, scale,
+                VideoPipeline(backend).process(source, output, profile,
                     report_progress,
                     preview=preview_ready, cancel_event=job["cancel_event"])
                 send({"event": "process_done", "output": str(output), "preview": _preview(output)})

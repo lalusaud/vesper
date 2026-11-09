@@ -48,7 +48,7 @@ def parse_engine_progress(line: str) -> tuple[int, str] | None:
 class VideoBackend(ABC):
     name: str
     @abstractmethod
-    def run(self, source: Path, frames_dir: Path, scale: int, progress: Progress,
+    def run(self, source: Path, frames_dir: Path, scale: float, progress: Progress,
             preview: Preview | None = None, checkpoint_dir: Path | None = None) -> None: ...
 
 class RealESRGANBackend(VideoBackend):
@@ -81,7 +81,7 @@ class RealESRGANBackend(VideoBackend):
         if process and process.poll() is None:
             process.terminate()
 
-    def run(self, source: Path, frames_dir: Path, scale: int, progress: Progress,
+    def run(self, source: Path, frames_dir: Path, scale: float, progress: Progress,
             preview: Preview | None = None, checkpoint_dir: Path | None = None) -> None:
         if self.cancel_event.is_set():
             raise ProcessingCancelled("Processing cancelled by user")
@@ -192,7 +192,7 @@ class SeedVR2Backend(VideoBackend):
         if process and process.poll() is None:
             process.terminate()
 
-    def run(self, source: Path, frames_dir: Path, scale: int, progress: Progress,
+    def run(self, source: Path, frames_dir: Path, scale: float, progress: Progress,
             preview: Preview | None = None, checkpoint_dir: Path | None = None) -> None:
         if self.cancel_event.is_set():
             raise ProcessingCancelled("Processing cancelled by user")
@@ -208,9 +208,10 @@ class SeedVR2Backend(VideoBackend):
         if info.fps <= 0:
             raise ValueError("Could not determine input frame rate")
         short_edge = min(info.width, info.height)
-        # SeedVR2's --resolution is the target short edge, so scaling it by the
-        # requested factor preserves the user's 2×/4× semantics on both axes.
-        resolution = max(short_edge * scale, short_edge)
+        # SeedVR2's --resolution is the target short edge. Use the selected
+        # profile's scale for enlargement; the pipeline applies the final fitted
+        # profile dimensions after the model returns its video.
+        resolution = max(round(short_edge * scale), short_edge)
         output = frames_dir / "seedvr2.mp4"
         cmd = seedvr2_command(str(self.python), self.repo, source, output,
                               model.weights[0].filename, self.models_dir, resolution)
@@ -243,13 +244,13 @@ class SeedVR2Backend(VideoBackend):
 class RIFEBackend(VideoBackend):
     """Future extension point; not yet implemented."""
     name = "RIFE (planned)"
-    def run(self, source: Path, frames_dir: Path, scale: int, progress: Progress,
+    def run(self, source: Path, frames_dir: Path, scale: float, progress: Progress,
             preview: Preview | None = None, checkpoint_dir: Path | None = None) -> None:
         raise NotImplementedError("RIFE frame interpolation is planned for a later milestone.")
 
 class TemporalRestorationBackend(VideoBackend):
     """Future extension point for temporal denoising/restoration."""
     name = "Temporal restoration (planned)"
-    def run(self, source: Path, frames_dir: Path, scale: int, progress: Progress,
+    def run(self, source: Path, frames_dir: Path, scale: float, progress: Progress,
             preview: Preview | None = None, checkpoint_dir: Path | None = None) -> None:
         raise NotImplementedError("Temporal restoration is planned for a later milestone.")
