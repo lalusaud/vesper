@@ -137,7 +137,9 @@ class RealESRGANBackend(VideoBackend):
         preview_watcher = threading.Thread(target=watch_preview, daemon=True)
         preview_watcher.start()
         assert proc.stdout
+        recent_output: deque[str] = deque(maxlen=40)
         for line in proc.stdout:
+            recent_output.append(line.rstrip())
             progress_event = parse_engine_progress(line)
             if progress_event:
                 progress(*progress_event)
@@ -149,7 +151,13 @@ class RealESRGANBackend(VideoBackend):
         if self.cancel_event.is_set():
             raise ProcessingCancelled("Processing cancelled by user")
         if code:
-            raise RuntimeError(f"Real-ESRGAN exited with status {code}. Check its PyTorch device support, dependencies, and model weights.")
+            detail = "\n".join(recent_output).strip()
+            message = f"Real-ESRGAN exited with status {code}."
+            if detail:
+                message += f"\nRecent engine output:\n{detail}"
+            else:
+                message += " No diagnostic output was reported. Check its PyTorch device support, dependencies, and model weights."
+            raise RuntimeError(message)
         progress(100, "Upscaling complete")
 
 def seedvr2_command(python: str, repo: Path, source: Path, output: Path, checkpoint: str,

@@ -51,11 +51,11 @@ def _ove_write_preview(args, frame, frame_index):
     if preview_dir:
         os.makedirs(preview_dir, exist_ok=True)
         frame_height, frame_width = frame.shape[:2]
-        preview_width = min(640, frame_width)
+        preview_width = min(1280, frame_width)
         preview_height = max(1, round(frame_height * preview_width / frame_width))
         preview = cv2.resize(frame, (preview_width, preview_height), interpolation=cv2.INTER_AREA)
         cv2.imwrite(os.path.join(preview_dir, f'{frame_index:08d}.jpg'), preview,
-                    [cv2.IMWRITE_JPEG_QUALITY, 72])
+                    [cv2.IMWRITE_JPEG_QUALITY, 88])
 
 
 def _ove_checkpointed_video(args, reader, upsampler, face_enhancer, device,
@@ -136,7 +136,7 @@ def _ove_checkpointed_video(args, reader, upsampler, face_enhancer, device,
             if device is not None and getattr(device, 'type', None) == 'cuda':
                 torch.cuda.synchronize(device)
             pbar.update(1)
-            _ove_report_progress(frame_index, total_frames)
+            _ove_report_progress(frame_index + 1, total_frames)
             frame_index += 1
 
             chunk_finished = frame_index % chunk_frames == 0 or frame_index == total_frames
@@ -399,6 +399,34 @@ def _write_platform_video_runner(repo: Path, runtime: Path) -> Path:
     """Create a private runner with CPU/MPS support without modifying upstream files."""
     upstream = repo / "inference_realesrgan_video.py"
     text = upstream.read_text(encoding="utf-8")
+    reader_close = """    def close(self):
+        if self.input_type.startswith('video'):
+            self.stream_reader.stdin.close()
+            self.stream_reader.wait()"""
+    safe_reader_close = """    def close(self):
+        if self.input_type.startswith('video'):
+            process = self.stream_reader
+            try:
+                process.stdin.close()
+            except (BrokenPipeError, OSError):
+                pass
+            if process.poll() is None:
+                process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()"""
+    if reader_close not in text:
+        raise RuntimeError("Could not prepare safe FFmpeg decoder cleanup")
+    text = text.replace(reader_close, safe_reader_close, 1)
+    yuv420_format = "pix_fmt='yuv420p'"
+    if text.count(yuv420_format) != 2:
+        raise RuntimeError("Could not prepare video encoding for odd output dimensions")
+    text = text.replace(
+        yuv420_format,
+        "pix_fmt=('yuv420p' if out_width % 2 == 0 and out_height % 2 == 0 else 'yuv444p')",
+    )
     text = text.replace(
         "num_process = num_gpus * args.num_process_per_gpu",
         "num_process = max(1, num_gpus * args.num_process_per_gpu)\n    if getattr(args, 'preview_frames_dir', None) or getattr(args, 'checkpoint_dir', None):\n        num_process = 1",
@@ -462,11 +490,11 @@ def _write_platform_video_runner(repo: Path, runtime: Path) -> Path:
                 cv2.imwrite(preview_frame, output)
             if preview_frames_dir:
                 frame_height, frame_width = output.shape[:2]
-                preview_width = min(640, frame_width)
+                preview_width = min(1280, frame_width)
                 preview_height = max(1, round(frame_height * preview_width / frame_width))
                 preview_image = cv2.resize(output, (preview_width, preview_height), interpolation=cv2.INTER_AREA)
                 preview_path = os.path.join(preview_frames_dir, f'{preview_index:08d}.jpg')
-                cv2.imwrite(preview_path, preview_image, [cv2.IMWRITE_JPEG_QUALITY, 72])
+                cv2.imwrite(preview_path, preview_image, [cv2.IMWRITE_JPEG_QUALITY, 88])
                 preview_index += 1
             _ove_report_progress(pbar.n + 1, total_frames)"""
     if preview_anchor not in text:
