@@ -22,10 +22,10 @@ Progress = Callable[[int, str], None]
 # branch can change at any time and break the scripted patches below. Override
 # with VESPER_ENGINE_REF (tag, branch, or commit SHA) if a different snapshot is needed.
 ENGINE_REPOSITORY = "xinntao/Real-ESRGAN"
-ENGINE_REF = os.environ.get("VESPER_ENGINE_REF", "a4abfb2979a7bbff3f69f58f58ae324608821e27")
+ENGINE_REF = os.environ.get("VESPER_ENGINE_REF") or "a4abfb2979a7bbff3f69f58f58ae324608821e27"
 ENGINE_ARCHIVE = f"https://codeload.github.com/{ENGINE_REPOSITORY}/zip/{ENGINE_REF}"
 SEEDVR2_REPOSITORY = "delvilo/SeedVR2-CLI"
-SEEDVR2_REF = os.environ.get("VESPER_SEEDVR2_REF", "c7086f2de4144789b568ec94605c27b59c5f28e1")
+SEEDVR2_REF = os.environ.get("VESPER_SEEDVR2_REF") or "c7086f2de4144789b568ec94605c27b59c5f28e1"
 SEEDVR2_ARCHIVE = f"https://codeload.github.com/{SEEDVR2_REPOSITORY}/zip/{SEEDVR2_REF}"
 PROJECT_DIR = Path(__file__).resolve().parents[2]
 ENGINE_DIR = PROJECT_DIR / "engine"
