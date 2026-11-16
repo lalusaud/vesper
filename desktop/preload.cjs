@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('ove', {
   isBrowser: false,
+  isMacDesktop: process.platform === 'darwin',
   request: (method, params = {}) => ipcRenderer.invoke('backend:request', method, params),
   registerMedia: (filePath) => ipcRenderer.invoke('media:register', filePath),
   chooseVideo: () => ipcRenderer.invoke('dialog:open-video'),

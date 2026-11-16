@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
-  Activity, ArrowLeft, Check, ChevronDown, CircleAlert, Download, Film,
+  Activity, ArrowLeft, Check, ChevronDown, CircleAlert, Download, Film, PanelLeftClose, PanelLeftOpen,
   FolderOpen, Gauge, HardDrive, Info, LoaderCircle, Maximize2, Pause, Play, Plus, Trash2,
   Settings, Settings2, ShieldCheck, Sparkles, Sun, Moon, Monitor, Upload, X,
 } from 'lucide-react';
@@ -40,6 +40,7 @@ export default function App() {
   });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('general');
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('vesper:sidebar-collapsed') === 'true');
   const [deleteKey, setDeleteKey] = useState<string | null>(null);
   const [modelFilter, setModelFilter] = useState<'enabled' | 'disabled' | 'all'>('enabled');
   const [modelInfoOpen, setModelInfoOpen] = useState(false);
@@ -140,6 +141,7 @@ export default function App() {
     }
   }, [models, selectedModel, profile]);
   useEffect(() => { localStorage.setItem('ove:restore-last-video', String(restoreLastVideo)); }, [restoreLastVideo]);
+  useEffect(() => { localStorage.setItem('vesper:sidebar-collapsed', String(sidebarCollapsed)); }, [sidebarCollapsed]);
   useEffect(() => { localStorage.setItem('ove:theme', theme); }, [theme]);
   useEffect(() => { localStorage.setItem('ove:reduce-motion', String(reduceMotion)); }, [reduceMotion]);
   useEffect(() => {
@@ -513,14 +515,32 @@ export default function App() {
     enhancedVideoRef.current?.pause(); setIsPlaying(false);
   }
 
-  return <main className="app-shell" data-theme={appliedTheme} data-reduced-motion={reduceMotion ? 'true' : 'false'}>
+  return <main className="app-shell" data-theme={appliedTheme} data-desktop={!window.ove.isBrowser ? 'true' : 'false'} data-mac-desktop={window.ove.isMacDesktop ? 'true' : 'false'} data-reduced-motion={reduceMotion ? 'true' : 'false'}>
+    {!window.ove.isBrowser && <aside className={`app-sidebar ${sidebarCollapsed ? 'is-collapsed' : ''}`}>
+      <div className="sidebar-brand">
+        <div className="brand-mark"><Sparkles size={19} /></div>
+        <div className="sidebar-brand-copy"><strong>Vesper</strong><small>Video enhancer</small></div>
+        <button className="sidebar-collapse" aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}>
+          {sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+        </button>
+      </div>
+      <nav className="app-sidebar-nav" aria-label="Main navigation">
+        <button className={!settingsOpen ? 'active' : ''} title="Enhance" aria-label="Enhance" onClick={returnToWorkspace}><Film size={16} /><span className="sidebar-label">Enhance</span></button>
+      </nav>
+      <div className="app-sidebar-footer">
+        <button className={settingsOpen ? 'active' : ''} title="Settings" aria-label="Settings" onClick={() => openSettings()}><Settings size={16} /><span className="sidebar-label">Settings</span></button>
+      </div>
+    </aside>}
+    <div className="app-main">
     <header className="topbar">
-      <div className="brand-mark"><Sparkles size={19} /></div>
-      <div className="brand-name"><strong>Vesper</strong><span className="version">BETA</span></div>
+      {window.ove.isBrowser && <>
+        <div className="brand-mark"><Sparkles size={19} /></div>
+        <div className="brand-name"><strong>Vesper</strong><span className="version">BETA</span></div>
+      </>}
       <div className="topbar-spacer" />
-      {settingsOpen
+      {window.ove.isBrowser && (settingsOpen
         ? <button className="quiet-button" title="Back to editor" aria-label="Back to editor" onClick={returnToWorkspace}><ArrowLeft size={15} /> Back to editor</button>
-        : <button className="quiet-button" title="Settings" aria-label="Settings" onClick={() => openSettings()}><Settings size={15} /> Settings</button>}
+        : <button className="quiet-button" title="Settings" aria-label="Settings" onClick={() => openSettings()}><Settings size={15} /> Settings</button>)}
       <button className="quiet-button system-button" title="System information" aria-label="System information" onClick={() => setModal({ title: 'System information', message: (health?.checks || []).map((c: any) => `${c.ok ? '✓' : '○'}  ${c.name}: ${c.detail}`).join('\n') || 'Checking system…' })}><Activity size={15} /> System</button>
       {!settingsOpen && <button className="primary small import-button" title="Import video" aria-label="Import video" onClick={() => void importVideo()}><Plus size={16} /> Import video</button>}
     </header>
@@ -698,6 +718,7 @@ export default function App() {
         </div>
       </aside>
     </section>}
+    </div>
 
     {modal && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget && !modal.action) setModal(null); }}><section className="modal">
       <button className="modal-close" onClick={() => { setModal(null); setContinueAfterDownload(false); delete (window as any).__pendingModel; }}><X size={17} /></button>

@@ -2,6 +2,7 @@ export type OveEvent = Record<string, any> & { event: string };
 
 export interface OveBridge {
   readonly isBrowser: boolean;
+  readonly isMacDesktop: boolean;
   request(method: string, params?: Record<string, unknown>): Promise<any>;
   registerMedia(filePath: string): Promise<string>;
   chooseVideo(): Promise<string | null>;
@@ -46,6 +47,7 @@ export function createBrowserBridge(): OveBridge {
 
   return {
     isBrowser: true,
+    isMacDesktop: false,
     async request(method, params = {}) {
       const payload = await jsonRequest<{ result: any }>('/api/request', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },

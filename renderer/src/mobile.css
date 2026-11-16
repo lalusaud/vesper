@@ -21,6 +21,10 @@
     overflow: visible;
   }
 
+  .app-main {
+    flex: 1 0 auto;
+  }
+
   .topbar {
     position: sticky;
     top: 0;

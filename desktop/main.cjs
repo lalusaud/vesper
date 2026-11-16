@@ -159,6 +159,7 @@ function createWindow() {
     minHeight: 700,
     backgroundColor: '#101721',
     title: 'Vesper',
+    ...(process.platform === 'darwin' ? { titleBarStyle: 'hiddenInset' } : {}),
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),

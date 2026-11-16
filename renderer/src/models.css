@@ -1,3 +1,220 @@
+.app-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.app-shell[data-desktop="true"] {
+  flex-direction: row;
+}
+
+.app-shell[data-desktop="true"] .topbar {
+  height: 48px;
+  padding: 0 20px;
+}
+
+.app-sidebar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 214px;
+  min-height: 0;
+  padding: 20px 12px 12px;
+  border-right: 1px solid #273544;
+  background: #101720;
+  transition: width .18s ease, padding .18s ease;
+}
+
+.app-shell[data-mac-desktop="true"] .app-sidebar {
+  padding-top: 56px;
+}
+
+.sidebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 42px;
+  margin: 0 5px 24px;
+}
+
+.sidebar-brand-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sidebar-brand .brand-mark {
+  flex: none;
+}
+
+.sidebar-brand strong {
+  color: #edf3f8;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -.25px;
+}
+
+.sidebar-brand small {
+  color: #76899b;
+  font-size: 10px;
+}
+
+.app-sidebar-nav,
+.app-sidebar-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.app-sidebar-footer {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid #263442;
+}
+
+.app-sidebar-nav button,
+.app-sidebar-footer button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 38px;
+  padding: 0 10px;
+  border-radius: 7px;
+  background: transparent;
+  color: #a1afbc;
+  font-size: 12px;
+  text-align: left;
+}
+
+.app-sidebar-nav button svg,
+.app-sidebar-footer button svg {
+  color: #8497a8;
+}
+
+.app-sidebar-nav button:hover,
+.app-sidebar-footer button:hover {
+  background: #182431;
+  color: #edf3f8;
+}
+
+.app-sidebar-nav button.active,
+.app-sidebar-footer button.active {
+  background: #1a2735;
+  color: #f0f5fa;
+  box-shadow: inset 2px 0 #62d8b4;
+}
+
+.app-sidebar-nav button.active svg,
+.app-sidebar-footer button.active svg {
+  color: #76e0bf;
+}
+
+.sidebar-collapse {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-left: auto;
+  border-radius: 6px;
+  background: transparent;
+  color: #8295a7;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+}
+
+.sidebar-collapse:hover,
+.sidebar-collapse:focus-visible {
+  outline: none;
+  background: #1b2a38;
+  color: #dce7ef;
+}
+
+.app-sidebar.is-collapsed {
+  width: 64px;
+  padding-right: 8px;
+  padding-left: 8px;
+}
+
+.app-sidebar.is-collapsed .sidebar-brand {
+  justify-content: center;
+  margin-right: 0;
+  margin-left: 0;
+}
+
+.app-sidebar.is-collapsed .sidebar-brand .brand-mark,
+.app-sidebar.is-collapsed .sidebar-brand-copy {
+  display: none;
+}
+
+.app-sidebar.is-collapsed .sidebar-collapse {
+  margin: 0;
+}
+
+.app-sidebar.is-collapsed .app-sidebar-nav button,
+.app-sidebar.is-collapsed .app-sidebar-footer button {
+  justify-content: center;
+  padding: 0;
+}
+
+.app-sidebar.is-collapsed .sidebar-label {
+  display: none;
+}
+
+.app-shell[data-theme="light"][data-desktop="true"] .app-sidebar {
+  border-color: #d8dfe5;
+  background: #f0f2f5;
+}
+
+.app-shell[data-theme="light"] .sidebar-brand strong {
+  color: #24313d;
+}
+
+.app-shell[data-theme="light"] .sidebar-brand small {
+  color: #74818d;
+}
+
+.app-shell[data-theme="light"] .app-sidebar-footer {
+  border-color: #d7dfe5;
+}
+
+.app-shell[data-theme="light"] .app-sidebar-nav button,
+.app-shell[data-theme="light"] .app-sidebar-footer button {
+  color: #596774;
+}
+
+.app-shell[data-theme="light"] .app-sidebar-nav button:hover,
+.app-shell[data-theme="light"] .app-sidebar-footer button:hover,
+.app-shell[data-theme="light"] .app-sidebar-nav button.active,
+.app-shell[data-theme="light"] .app-sidebar-footer button.active {
+  background: #e3e9ef;
+  color: #23313e;
+}
+
+.app-shell[data-theme="light"] .app-sidebar-nav button.active,
+.app-shell[data-theme="light"] .app-sidebar-footer button.active {
+  box-shadow: inset 2px 0 #347ee7;
+}
+
+.app-shell[data-theme="light"] .app-sidebar-nav button.active svg,
+.app-shell[data-theme="light"] .app-sidebar-footer button.active svg {
+  color: #347ee7;
+}
+
+.app-shell[data-theme="light"] .sidebar-collapse {
+  color: #657584;
+}
+
+.app-shell[data-theme="light"] .sidebar-collapse:hover,
+.app-shell[data-theme="light"] .sidebar-collapse:focus-visible {
+  background: #e3e9ef;
+  color: #263440;
+}
+
 .selected-model-card {
   display: flex;
   align-items: center;
