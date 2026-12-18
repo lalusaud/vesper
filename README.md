@@ -213,6 +213,36 @@ For a short sample, choose a source with audio and export to MP4. The output is 
 
 Vesper's application code is licensed under the Apache License 2.0; see [`LICENSE`](LICENSE).
 
-Vesper downloads the Real-ESRGAN source code and selected model checkpoints from the upstream project when needed. The upstream Real-ESRGAN source is licensed under the [BSD 3-Clause License](https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE). RIFE uses [nihui/rife-ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan), whose code is MIT licensed; Vesper fetches the platform release at runtime and retains its bundled license notice. RIFE model weights are separate artifacts in that release; review any model-specific notices before redistribution or commercial use. Vesper does not include downloaded model checkpoints or runtime archives in this repository.
+Vesper does not include model checkpoints or runtime archives in this repository. On first use it downloads source code and weights from the upstream projects below, each under its own license and terms:
+
+| Component | What Vesper downloads | License |
+|---|---|---|
+| [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) | Source code and model checkpoints (`.pth`) | [BSD 3-Clause](https://github.com/xinntao/Real-ESRGAN/blob/master/LICENSE) for the source; upstream publishes no separate license for the checkpoints — review the upstream repository before redistribution or commercial use |
+| [SeedVR2](https://github.com/ByteDance-Seed/SeedVR) (ByteDance) | Source code and model weights (3B/7B) | [Apache License 2.0](https://huggingface.co/ByteDance-Seed/SeedVR2-3B), covering both code and weights |
+| [SeedVR2-CLI](https://github.com/delvilo/SeedVR2-CLI) | Wrapper that runs SeedVR2 | Apache License 2.0 |
+| [rife-ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan) | Portable runtime package and v4.6 model | [MIT](https://github.com/nihui/rife-ncnn-vulkan/blob/master/LICENSE); the release package retains its bundled license notice, which Vesper keeps after extraction |
 
 FFmpeg, PyTorch, PySide6, Electron, React, and other dependencies retain their own licenses and terms. FFmpeg's applicable license can depend on how it was built; Vesper's setup guides use a separately installed FFmpeg rather than shipping an FFmpeg binary.
+
+## Contributing
+
+Contributions are welcome — bug reports, fixes, documentation, and new engines all help.
+
+1. Fork the repository and create a branch from `main`.
+2. Set up a development environment as described in [Run from source / developer checks](#run-from-source--developer-checks).
+3. Make your change. Keep pull requests focused; one fix or feature per PR is easiest to review.
+4. Run the checks before pushing:
+
+   ```bash
+   python -m pytest        # Python tests
+   npm run typecheck       # TypeScript checks
+   ```
+
+   The same checks run in CI on every push and pull request, along with a Docker build.
+5. Open a pull request against `main` with a short description of what changed and why. If your change affects behavior visible in the UI, screenshots are appreciated.
+
+A few notes for contributors:
+
+- Do not commit model weights, downloaded runtimes, or generated media; `models/`, `engine/`, and `web-data/` are git-ignored for this reason.
+- New inference backends should implement the `VideoBackend` interface in `upscaler/core/backends.py` so they slot into the existing pipeline.
+- Vesper is local-first by design: please do not add features that upload user media to external services.
