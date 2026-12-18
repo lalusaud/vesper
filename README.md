@@ -2,6 +2,16 @@
 
 A local-first desktop MVP for Windows, macOS, and Linux. The primary desktop shell is Electron + React; a small Python service coordinates FFmpeg, Real-ESRGAN, and SeedVR2 processing. A PySide6 interface remains available as a fallback. This is an early vertical slice, not a Topaz Video AI replacement. The default general-scenes Real-ESRGAN model is a compact general-purpose option; upstream model documentation should be reviewed for quality and performance tradeoffs.
 
+## Screenshots
+
+| Main workspace | Editor with video |
+|---|---|
+| ![Main workspace](docs/images/vesper-main.png) | ![Editor with video](docs/images/vesper-editor.png) |
+
+| Model library | Settings |
+|---|---|
+| ![Model library](docs/images/vesper-models.png) | ![Settings](docs/images/vesper-settings.png) |
+
 ## Features
 
 - Import common video formats, inspect dimensions, frame rate, duration, and audio presence.
