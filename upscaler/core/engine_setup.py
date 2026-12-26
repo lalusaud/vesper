@@ -510,6 +510,83 @@ def _write_platform_video_runner(repo: Path, runtime: Path) -> Path:
     return patched
 
 
+_IMAGE_IMPORT_ANCHOR = "import argparse\nimport cv2\nimport glob\nimport os\n"
+_IMAGE_TORCH_IMPORT = "import argparse\nimport cv2\nimport glob\nimport os\nimport torch\n"
+_IMAGE_RESTORER_ANCHOR = """    # restorer
+    upsampler = RealESRGANer(
+        scale=netscale,
+        model_path=model_path,
+        dni_weight=dni_weight,
+        model=model,
+        tile=args.tile,
+        tile_pad=args.tile_pad,
+        pre_pad=args.pre_pad,
+        half=not args.fp32,
+        gpu_id=args.gpu_id)"""
+_IMAGE_RESTORER_PATCHED = """    # restorer
+    if torch.cuda.is_available() and torch.cuda.device_count() > 0:
+        device = torch.device('cuda:0')
+    elif hasattr(torch.backends, 'mps') and torch.backends.mps.is_available():
+        device = torch.device('mps')
+    else:
+        device = torch.device('cpu')
+    print(f'Using device: {device}', flush=True)
+    upsampler = RealESRGANer(
+        scale=netscale,
+        model_path=model_path,
+        dni_weight=dni_weight,
+        model=model,
+        tile=args.tile,
+        tile_pad=args.tile_pad,
+        pre_pad=args.pre_pad,
+        half=(device.type == 'cuda' and not args.fp32),
+        device=device)"""
+_IMAGE_READ_ANCHOR = """        img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+        if len(img.shape) == 3 and img.shape[2] == 4:"""
+_IMAGE_READ_PATCHED = """        img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+        if img is None:
+            raise SystemExit(f'Could not read the input image: {path}')
+        print(f'Upscaling {imgname} · {img.shape[1]}x{img.shape[0]}', flush=True)
+        if len(img.shape) == 3 and img.shape[2] == 4:"""
+_IMAGE_ERROR_ANCHOR = """        except RuntimeError as error:
+            print('Error', error)
+            print('If you encounter CUDA out of memory, try to set --tile with a smaller number.')"""
+_IMAGE_ERROR_PATCHED = """        except RuntimeError as error:
+            print('Error', error)
+            print('If you encounter CUDA out of memory, try to set --tile with a smaller number.')
+            raise SystemExit(1)"""
+_IMAGE_SAVE_ANCHOR = "            cv2.imwrite(save_path, output)"
+_IMAGE_SAVE_PATCHED = """            if not cv2.imwrite(save_path, output):
+                raise SystemExit(f'Could not save the upscaled image: {save_path}')
+            print(f'Saved {save_path}', flush=True)"""
+
+
+def _write_platform_image_runner(repo: Path, runtime: Path) -> Path:
+    """Create a private image runner with CUDA/MPS/CPU support without modifying upstream files.
+
+    The upstream image script defaults to half precision and has no device selection,
+    which breaks on CPU and Apple MPS; it also swallows inference errors and can exit
+    successfully without writing an output file. Both behaviors are patched out here."""
+    upstream = repo / "inference_realesrgan.py"
+    if not upstream.is_file():
+        raise RuntimeError(f"Real-ESRGAN image script not found: {upstream}")
+    text = upstream.read_text(encoding="utf-8")
+    for anchor, label in ((_IMAGE_IMPORT_ANCHOR, "imports"), (_IMAGE_RESTORER_ANCHOR, "device selection"),
+                          (_IMAGE_READ_ANCHOR, "image reading"), (_IMAGE_ERROR_ANCHOR, "error handling"),
+                          (_IMAGE_SAVE_ANCHOR, "output saving")):
+        if text.count(anchor) != 1:
+            raise RuntimeError("The upstream image script has changed; automatic cross-platform setup cannot adapt it safely")
+    text = text.replace(_IMAGE_IMPORT_ANCHOR, _IMAGE_TORCH_IMPORT, 1)
+    text = text.replace(_IMAGE_RESTORER_ANCHOR, _IMAGE_RESTORER_PATCHED, 1)
+    text = text.replace(_IMAGE_READ_ANCHOR, _IMAGE_READ_PATCHED, 1)
+    text = text.replace(_IMAGE_ERROR_ANCHOR, _IMAGE_ERROR_PATCHED, 1)
+    text = text.replace(_IMAGE_SAVE_ANCHOR, _IMAGE_SAVE_PATCHED, 1)
+    runtime.mkdir(parents=True, exist_ok=True)
+    patched = runtime / "inference_realesrgan_image.py"
+    patched.write_text(text, encoding="utf-8")
+    return patched
+
+
 def gpu_memory_info() -> tuple[bool, str, int]:
     """Return (detected, detail, total memory MiB) for the primary NVIDIA GPU,
     or a best-effort fallback probe when nvidia-smi is missing."""
@@ -692,6 +769,7 @@ def ensure_realesrgan(repo: str | Path, runtime: str | Path, progress: Progress,
             _patch_basicsr_torchvision_import(python)
         if has_requested_torch and _runtime_works(python, repo):
             _write_platform_video_runner(repo, runtime)
+            _write_platform_image_runner(repo, runtime)
             progress(25, "Real-ESRGAN runtime is ready")
             return python
     else:
@@ -771,5 +849,6 @@ def ensure_realesrgan(repo: str | Path, runtime: str | Path, progress: Progress,
         raise RuntimeError("Engine dependencies installed, but Real-ESRGAN imports failed:\n" + import_error)
     progress(93, "Preparing cross-platform inference runner")
     _write_platform_video_runner(repo, runtime)
+    _write_platform_image_runner(repo, runtime)
     progress(99, "Real-ESRGAN is ready")
     return python

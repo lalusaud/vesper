@@ -96,6 +96,7 @@ function buildMenu() {
     ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
     { label: 'File', submenu: [
       { label: 'Import Video…', accelerator: 'CmdOrCtrl+O', click: () => windowRef?.webContents.send('menu:import') },
+      { label: 'Import Image…', accelerator: 'CmdOrCtrl+I', click: () => windowRef?.webContents.send('menu:import-image') },
       { label: 'Start Processing', accelerator: 'CmdOrCtrl+Enter', click: () => windowRef?.webContents.send('menu:process') },
       { type: 'separator' }, { role: 'quit' },
     ] },
@@ -110,6 +111,8 @@ function mediaMimeType(filePath) {
   return ({
     '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime',
     '.mkv': 'video/x-matroska', '.webm': 'video/webm', '.avi': 'video/x-msvideo',
+    '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp', '.bmp': 'image/bmp', '.tif': 'image/tiff', '.tiff': 'image/tiff',
   })[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
 }
 
@@ -190,7 +193,7 @@ ipcMain.handle('backend:request', async (_event, method, params = {}) => {
     } catch { /* Fall back to the Electron-side record for an older backend bridge. */ }
     return activeProcessing || { active: false };
   }
-  if (method === 'start_process') {
+  if (method === 'start_process' || method === 'start_image_process') {
     activeProcessing = { active: true, ...params, percent: 0, status: 'Starting enhancement…', completedFrames: 0, totalFrames: 0 };
     try { return await requestBackend(method, params); }
     catch (error) { activeProcessing = null; throw error; }
@@ -212,12 +215,29 @@ ipcMain.handle('dialog:open-video', async () => {
   });
   return result.canceled ? null : result.filePaths[0];
 });
+ipcMain.handle('dialog:open-image', async () => {
+  const result = await dialog.showOpenDialog(windowRef, {
+    title: 'Import image',
+    properties: ['openFile'],
+    filters: [{ name: 'Image', extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'tif', 'tiff'] }],
+  });
+  return result.canceled ? null : result.filePaths[0];
+});
 ipcMain.handle('dialog:save-output', async (_event, defaultName, sourcePath, preferredPath) => {
   const sourceDefault = sourcePath ? path.join(path.dirname(path.resolve(sourcePath)), defaultName) : defaultName;
   const result = await dialog.showSaveDialog(windowRef, {
     title: 'Export enhanced video',
     defaultPath: preferredPath || sourceDefault,
     filters: [{ name: 'MP4 Video', extensions: ['mp4'] }],
+  });
+  return result.canceled ? null : result.filePath;
+});
+ipcMain.handle('dialog:save-image-output', async (_event, defaultName, sourcePath, preferredPath) => {
+  const sourceDefault = sourcePath ? path.join(path.dirname(path.resolve(sourcePath)), defaultName) : defaultName;
+  const result = await dialog.showSaveDialog(windowRef, {
+    title: 'Export enhanced image',
+    defaultPath: preferredPath || sourceDefault,
+    filters: [{ name: 'PNG Image', extensions: ['png'] }],
   });
   return result.canceled ? null : result.filePath;
 });

@@ -26,6 +26,9 @@ OUTPUT_PROFILES = {
 def profile_output_size(width: int, height: int, profile_key: str) -> tuple[int, int, float]:
     """Return even output dimensions fitted inside the selected profile and model scale.
 
+    Portrait sources are fitted inside the profile with its dimensions swapped, so
+    vertical content uses the full profile budget (Full HD means 1080×1920 for a
+    vertical source) instead of being letterboxed into a landscape box.
     The 60 FPS profile is frame interpolation, so it retains the source dimensions.
     """
     if profile_key not in OUTPUT_PROFILES:
@@ -36,7 +39,10 @@ def profile_output_size(width: int, height: int, profile_key: str) -> tuple[int,
     profile = OUTPUT_PROFILES[profile_key]
     if profile_key == "60fps":
         return max(2, width // 2 * 2), max(2, height // 2 * 2), 1.0
-    scale = min(profile.width / width, profile.height / height)
+    profile_width, profile_height = profile.width, profile.height
+    if height > width:
+        profile_width, profile_height = profile_height, profile_width
+    scale = min(profile_width / width, profile_height / height)
 
     def even_dimension(value: float) -> int:
         return max(2, int(value) // 2 * 2)

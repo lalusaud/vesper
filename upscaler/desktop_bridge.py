@@ -12,7 +12,7 @@ import sys
 import threading
 from pathlib import Path
 
-from .core.backends import RealESRGANBackend, RIFEBackend, SeedVR2Backend
+from .core.backends import RealESRGANBackend, RealESRGANImageBackend, RIFEBackend, SeedVR2Backend
 from .core.cancellation import ProcessingCancelled
 from .core.engine_setup import DEFAULT_ENGINE_REPO, DEFAULT_SEEDVR2_REPO, gpu_memory_info
 from .core.model_catalog import (
@@ -20,7 +20,8 @@ from .core.model_catalog import (
     format_size, get_model, model_disk_bytes, model_is_downloaded, set_model_enabled,
     seedvr2_unsupported_reason, rife_unsupported_reason,
 )
-from .core.probe import check_compatibility, probe_video
+from .core.probe import check_compatibility, probe_image, probe_video
+from .core.image_pipeline import ImagePipeline
 from .core.pipeline import VideoPipeline
 from .core.profiles import OUTPUT_PROFILES
 
@@ -85,15 +86,8 @@ def _models() -> list[dict]:
     return entries
 
 
-def _preview(path: Path) -> str | None:
-    try:
-        if path.suffix.lower() in {".jpg", ".jpeg"} and path.is_file() and path.stat().st_size:
-            # SeedVR2 previews are already high-quality JPEGs; re-encoding them
-            # through FFmpeg visibly softens the enhanced frame, so keep the
-            # original bytes and their native resolution.
-            return "data:image/jpeg;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
-    except OSError:
-        pass
+def _ffmpeg_preview(path: Path) -> str | None:
+    """Downscale any media file to a base64 JPEG data URL for the workspace preview."""
     if not shutil.which("ffmpeg"):
         return None
     result = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", "0", "-i", str(path),
@@ -106,6 +100,18 @@ def _preview(path: Path) -> str | None:
     if result.returncode or not result.stdout:
         return None
     return "data:image/jpeg;base64," + base64.b64encode(result.stdout).decode("ascii")
+
+
+def _preview(path: Path) -> str | None:
+    try:
+        if path.suffix.lower() in {".jpg", ".jpeg"} and path.is_file() and path.stat().st_size:
+            # SeedVR2 previews are already high-quality JPEGs; re-encoding them
+            # through FFmpeg visibly softens the enhanced frame, so keep the
+            # original bytes and their native resolution.
+            return "data:image/jpeg;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+    except OSError:
+        pass
+    return _ffmpeg_preview(path)
 
 
 def _engine_repo() -> Path:
@@ -132,6 +138,11 @@ def _handle(method: str, params: dict):
         info = probe_video(path)
         return {"path": str(path), "name": path.name, "width": info.width, "height": info.height,
                 "fps": info.fps, "duration": info.duration, "hasAudio": info.has_audio, "preview": _preview(path)}
+    if method == "probe_image":
+        path = Path(params["path"]).expanduser()
+        info = probe_image(path)
+        return {"path": str(path), "name": path.name, "width": info.width, "height": info.height,
+                "preview": _ffmpeg_preview(path)}
     if method == "preview_frame":
         index = max(0, int(params["index"]))
         with _preview_lock:
@@ -206,7 +217,7 @@ def _handle(method: str, params: dict):
         params = dict(params)
         with _preview_lock:
             if _active_job is not None:
-                raise RuntimeError("A video is already being processed. Wait for it to finish or cancel it before starting another job.")
+                raise RuntimeError("A job is already being processed. Wait for it to finish or cancel it before starting another.")
         profile = params.get("profile", "full_hd")
         if profile not in OUTPUT_PROFILES:
             raise ValueError(f"Unknown output profile: {profile}")
@@ -287,6 +298,61 @@ def _handle(method: str, params: dict):
                     if _active_job is job:
                         _active_job = None
                         _active_preview_dir = None
+        threading.Thread(target=work, daemon=True).start()
+        return {"started": True}
+    if method == "start_image_process":
+        params = dict(params)
+        with _preview_lock:
+            if _active_job is not None:
+                raise RuntimeError("A job is already being processed. Wait for it to finish or cancel it before starting another.")
+        profile = params.get("profile", "full_hd")
+        if profile not in OUTPUT_PROFILES or profile == "60fps":
+            raise ValueError("Image upscaling supports the HD, Full HD, and 4K profiles.")
+        model = get_model(params["model"])
+        if model.engine != "realesrgan":
+            raise ValueError(f"{model.name} cannot upscale still images. Choose a Real-ESRGAN model.")
+        if not enabled_models(MODELS_DIR).get(model.key, True):
+            raise ValueError(f"{model.name} is disabled. Enable it in Settings → Models before processing.")
+        source, output = Path(params["source"]), Path(params["output"])
+        if output.suffix.lower() != ".png":
+            raise ValueError("Enhanced image exports must use the PNG format.")
+        job = {"cancel_event": threading.Event(), "backend": None, "source": str(source), "output": str(output),
+               "model": params["model"], "profile": profile, "percent": 0,
+               "status": "Starting upscaling…", "completedFrames": 0, "totalFrames": 0}
+        with _preview_lock:
+            _active_job = job
+        def work():
+            global _active_job
+            try:
+                backend = RealESRGANImageBackend(_engine_repo(), model_name=params["model"])
+                with _preview_lock:
+                    job["backend"] = backend
+                if job["cancel_event"].is_set():
+                    backend.cancel()
+
+                def report_progress(percent: int, status: str) -> None:
+                    with _preview_lock:
+                        job["percent"] = percent
+                        job["status"] = status
+                    send({"event": "process_progress", "percent": percent, "status": status})
+
+                backend.prepare(report_progress)
+                ImagePipeline(backend).process(source, output, profile, report_progress,
+                                               cancel_event=job["cancel_event"])
+                with _preview_lock:
+                    job["completed"] = True
+                    job["status"] = "Upscale complete"
+                    job["percent"] = 100
+                send({"event": "process_done", "output": str(output), "preview": None})
+            except ProcessingCancelled:
+                output.unlink(missing_ok=True)
+                send({"event": "process_cancelled"})
+            except Exception as error:
+                send({"event": "process_error", "error": str(error)})
+            finally:
+                with _preview_lock:
+                    if _active_job is job:
+                        _active_job = None
         threading.Thread(target=work, daemon=True).start()
         return {"started": True}
     raise ValueError(f"Unknown request: {method}")

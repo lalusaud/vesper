@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
-  Activity, ArrowLeft, Check, ChevronDown, CircleAlert, Download, Film, PanelLeftClose, PanelLeftOpen,
+  Activity, ArrowLeft, Check, ChevronDown, CircleAlert, Download, Film, Image as ImageIcon, PanelLeftClose, PanelLeftOpen,
   FolderOpen, Gauge, HardDrive, Info, LoaderCircle, Maximize2, Pause, Play, Plus, Trash2,
   Settings, Settings2, ShieldCheck, Sparkles, Sun, Moon, Monitor, Upload, X,
 } from 'lucide-react';
 
 type ModelFile = { name: string; size: number; url: string };
 type Model = { key: string; name: string; description: string; bestFor: string; size: string; estimatedBytes: number; diskBytes: number; downloaded: boolean; enabled: boolean; engine?: string; unsupported?: string | null; minimumGpuMiB?: number; files: ModelFile[] };
-type Video = { path: string; mediaUrl: string; outputUrl?: string; outputPath?: string; name: string; width: number; height: number; fps: number; duration: number; hasAudio: boolean; preview?: string; afterPreview?: string; afterPreviewFrameIndex?: number };
+type MediaKind = 'video' | 'image';
+type Media = { kind: MediaKind; path: string; mediaUrl: string; outputUrl?: string; outputPath?: string; name: string; width: number; height: number; fps?: number; duration?: number; hasAudio?: boolean; preview?: string; afterPreview?: string; afterPreviewFrameIndex?: number };
 type Notice = { title: string; message: string; kind?: 'error' | 'success'; action?: 'downloadModel' | 'deleteModel' };
 type SettingsSection = 'general' | 'appearance' | 'models';
 type OutputProfileId = 'hd' | 'full_hd' | '4k' | '60fps';
@@ -17,13 +18,26 @@ const outputProfiles: { id: OutputProfileId; label: string; dimensions: string; 
   { id: '4k', label: '4K', dimensions: '3840 × 2160', width: 3840, height: 2160 },
   { id: '60fps', label: '60 FPS', dimensions: 'Frame interpolation', width: 0, height: 0 },
 ];
+const IMAGE_PATH_PATTERN = /\.(png|jpe?g|webp|bmp|tiff?)$/i;
+const isImagePath = (path: string) => IMAGE_PATH_PATTERN.test(path);
+const isImageEngine = (model: Model) => (model.engine || 'realesrgan') === 'realesrgan';
 
-function outputDimensions(video: Video, profileId: OutputProfileId) {
-  if (profileId === '60fps') return `${video.width} × ${video.height} px`;
+function outputDimensions(media: Media, profileId: OutputProfileId) {
+  if (profileId === '60fps') return `${media.width} × ${media.height} px`;
   const profile = outputProfiles.find((item) => item.id === profileId) || outputProfiles[1];
-  const factor = Math.min(profile.width / video.width, profile.height / video.height);
+  // Portrait sources fit inside the profile with its dimensions swapped, mirroring
+  // profile_output_size() in upscaler/core/profiles.py.
+  const portrait = media.height > media.width;
+  const boxWidth = portrait ? profile.height : profile.width;
+  const boxHeight = portrait ? profile.width : profile.height;
+  const factor = Math.min(boxWidth / media.width, boxHeight / media.height);
   const even = (value: number) => Math.max(2, Math.floor(value / 2) * 2);
-  return `${even(video.width * factor)} × ${even(video.height * factor)} px`;
+  return `${even(media.width * factor)} × ${even(media.height * factor)} px`;
+}
+
+function profileBoundsLabel(item: { dimensions: string; width: number; height: number }, media: Media | null) {
+  if (!media || media.height <= media.width || item.width === 0) return item.dimensions;
+  return `${item.height} × ${item.width}`;
 }
 
 const timecode = (seconds: number) => `${Math.floor(seconds / 60).toString().padStart(2, '0')}:${Math.floor(seconds % 60).toString().padStart(2, '0')}`;
@@ -31,7 +45,8 @@ const formatStorage = (bytes: number) => bytes >= 1024 ** 3 ? `${(bytes / 1024 *
 
 export default function App() {
   const [health, setHealth] = useState<any>(null);
-  const [video, setVideo] = useState<Video | null>(null);
+  const [media, setMedia] = useState<Media | null>(null);
+  const [mediaKind, setMediaKind] = useState<MediaKind>('video');
   const [models, setModels] = useState<Model[]>([]);
   const [selectedModel, setSelectedModel] = useState(() => localStorage.getItem('ove:model') || 'realesr-general-x4v3');
   const [profile, setProfile] = useState<OutputProfileId>(() => {
@@ -73,7 +88,8 @@ export default function App() {
   const cancelRequestedRef = useRef(false);
   const automaticDownloadRef = useRef<string | null>(null);
   const enabledModels = models.filter((model) => model.enabled);
-  const selectableModels = enabledModels.filter((model) => !model.unsupported);
+  const selectableModels = enabledModels.filter((model) => !model.unsupported && (mediaKind === 'image' ? isImageEngine(model) : true));
+  const visibleProfiles = mediaKind === 'image' ? outputProfiles.filter((item) => item.id !== '60fps') : outputProfiles;
   const managedModels = models.filter((model) => modelFilter === 'all' || (modelFilter === 'enabled' ? model.enabled : !model.enabled));
   const chosen = enabledModels.find((model) => model.key === selectedModel) || enabledModels[0];
   useEffect(() => setModelInfoOpen(false), [chosen?.key]);
@@ -85,14 +101,14 @@ export default function App() {
     document.addEventListener('pointerdown', closeOnOutsideClick);
     return () => document.removeEventListener('pointerdown', closeOnOutsideClick);
   }, [modelSelectorOpen]);
-  const frameAfter = video?.afterPreview;
-  const canProcess = Boolean(video && chosen && !busy && !downloadKey && !chosen.unsupported);
-  const dimensions = useMemo(() => video ? `${video.width} × ${video.height}` : '—', [video]);
-  const completedPercent = video?.outputUrl ? 100 : totalFrames ? Math.min(100, completedFrames * 100 / totalFrames) : 0;
+  const frameAfter = media?.afterPreview;
+  const canProcess = Boolean(media && chosen && !busy && !downloadKey && !chosen.unsupported);
+  const dimensions = useMemo(() => media ? `${media.width} × ${media.height}` : '—', [media]);
+  const completedPercent = media?.outputUrl ? 100 : totalFrames ? Math.min(100, completedFrames * 100 / totalFrames) : 0;
   const timelineBackground = `linear-gradient(90deg, #4d9e86 0 ${completedPercent}%, #26384a ${completedPercent}%)`;
-  const previewFps = profile === '60fps' ? 60 : video?.fps || 24;
-  const currentFrameIndex = video ? Math.min(Math.max(0, Math.floor(playbackTime * previewFps)), totalFrames ? totalFrames - 1 : Number.MAX_SAFE_INTEGER) : 0;
-  const enhancedFrameIsCurrent = Boolean(frameAfter && (!busy || (video?.afterPreviewFrameIndex ?? 0) === currentFrameIndex));
+  const previewFps = profile === '60fps' ? 60 : media?.fps || 24;
+  const currentFrameIndex = media && media.kind === 'video' ? Math.min(Math.max(0, Math.floor(playbackTime * previewFps)), totalFrames ? totalFrames - 1 : Number.MAX_SAFE_INTEGER) : 0;
+  const enhancedFrameIsCurrent = Boolean(frameAfter && (!busy || (media?.afterPreviewFrameIndex ?? 0) === currentFrameIndex));
 
   const refresh = useCallback(async () => {
     try {
@@ -125,7 +141,11 @@ export default function App() {
     if (selectableModels.length && !selectableModels.some((model) => model.key === selectedModel)) {
       setSelectedModel(selectableModels[0].key);
     }
-  }, [models, selectedModel]);
+  }, [models, selectedModel, mediaKind]);
+  useEffect(() => {
+    // Still images have no frame interpolation; never leave the 60 FPS profile selected in image mode.
+    if (mediaKind === 'image' && profile === '60fps') setProfile('full_hd');
+  }, [mediaKind, profile]);
   useEffect(() => { localStorage.setItem('ove:model', selectedModel); }, [selectedModel]);
   useEffect(() => { localStorage.setItem('ove:profile', profile); }, [profile]);
   useEffect(() => {
@@ -145,11 +165,11 @@ export default function App() {
   useEffect(() => { localStorage.setItem('ove:theme', theme); }, [theme]);
   useEffect(() => { localStorage.setItem('ove:reduce-motion', String(reduceMotion)); }, [reduceMotion]);
   useEffect(() => {
-    const media = window.matchMedia('(prefers-color-scheme: light)');
-    const update = () => setSystemIsLight(media.matches);
+    const mediaQuery = window.matchMedia('(prefers-color-scheme: light)');
+    const update = () => setSystemIsLight(mediaQuery.matches);
     update();
-    media.addEventListener('change', update);
-    return () => media.removeEventListener('change', update);
+    mediaQuery.addEventListener('change', update);
+    return () => mediaQuery.removeEventListener('change', update);
   }, []);
   useEffect(() => {
     let mounted = true;
@@ -161,17 +181,21 @@ export default function App() {
       if (!mounted) return;
       if (active?.active) {
         setBusy(true); setCancelRequested(false); cancelRequestedRef.current = false;
-        setProgress(active.percent || 0); setStatus(active.status || 'Processing video…');
+        setProgress(active.percent || 0); setStatus(active.status || 'Processing…');
         setCompletedFrames(active.completedFrames || 0); setTotalFrames(active.totalFrames || 0);
         setProfile(active.profile || 'full_hd'); setSelectedModel(active.model || 'realesr-general-x4v3');
       }
       const sourcePath = active?.source || localStorage.getItem('ove:active-source') || (localStorage.getItem('ove:restore-last-video') !== 'false' ? localStorage.getItem('ove:last-source') : null);
       if (!sourcePath) return;
+      const kind: MediaKind = isImagePath(sourcePath) ? 'image' : 'video';
+      if (mounted) setMediaKind(kind);
       if (!active?.active && localStorage.getItem('ove:active-source') === sourcePath) {
         setStatus('Previous run stopped. Start processing to resume completed chunks.');
       }
       try {
-        const result = await window.ove.request('probe_video', { path: sourcePath });
+        const result = kind === 'image'
+          ? await window.ove.request('probe_image', { path: sourcePath })
+          : await window.ove.request('probe_video', { path: sourcePath });
         const mediaUrl = await window.ove.registerMedia(sourcePath);
         let outputUrl: string | undefined;
         if (!active?.active) {
@@ -182,9 +206,9 @@ export default function App() {
           }
         }
         if (mounted) {
-          setVideo({ ...result, mediaUrl, outputUrl, outputPath: outputUrl ? localStorage.getItem('ove:last-output') || undefined : undefined });
+          setMedia({ kind, ...result, mediaUrl, outputUrl, outputPath: outputUrl ? localStorage.getItem('ove:last-output') || undefined : undefined });
           setPlaybackTime(0); setIsPlaying(false);
-          if (active?.active) setStatus(active.status || 'Processing video…');
+          if (active?.active) setStatus(active.status || 'Processing…');
           else if (outputUrl) {
             setBusy(false); setProgress(100); setStatus('Export complete');
             localStorage.removeItem('ove:active-source');
@@ -199,11 +223,11 @@ export default function App() {
     return () => { mounted = false; };
   }, []);
   useEffect(() => {
-    if (continueAfterDownload && !downloadKey && chosen?.downloaded && video) {
+    if (continueAfterDownload && !downloadKey && chosen?.downloaded && media) {
       setContinueAfterDownload(false);
       void startProcess();
     }
-  }, [continueAfterDownload, downloadKey, chosen, video]);
+  }, [continueAfterDownload, downloadKey, chosen, media]);
   useEffect(() => window.ove.onEvent((event) => {
     if (event.event === 'model_progress') { setDownloadProgress(event.percent); setStatus(event.status); }
     if (event.event === 'model_downloaded') { automaticDownloadRef.current = null; setModels(event.models); setDownloadKey(null); setStatus('Model downloaded and ready'); }
@@ -220,9 +244,10 @@ export default function App() {
       }
     }
     if (event.event === 'process_preview' && event.preview && !cancelRequestedRef.current) {
-      setVideo((current) => current ? { ...current, afterPreview: event.preview, afterPreviewFrameIndex: 0 } : current);
+      setMedia((current) => current ? { ...current, afterPreview: event.preview, afterPreviewFrameIndex: 0 } : current);
     }
     if (event.event === 'process_done') {
+      const isImageOutput = /\.png$/i.test(event.output || '');
       setBusy(false); setProgress(100); setStatus('Export complete');
       cancelRequestedRef.current = false; setCancelRequested(false);
       setPreviewLookupFailed(false);
@@ -233,11 +258,13 @@ export default function App() {
       if (sourceVideo) sourceVideo.pause();
       localStorage.setItem('ove:last-output', event.output);
       void window.ove.registerMedia(event.output).then((outputUrl) => {
-        setVideo((current) => current ? { ...current, outputUrl, outputPath: event.output, afterPreview: event.preview } : current);
+        setMedia((current) => current ? { ...current, outputUrl, outputPath: event.output, afterPreview: event.preview } : current);
       }).catch((error) => {
-        setModal({ title: 'Export complete', message: `The video was saved, but the comparison player could not open it:\n${String(error)}`, kind: 'success' });
+        setModal({ title: 'Export complete', message: `The enhanced file was saved, but the comparison viewer could not open it:\n${String(error)}`, kind: 'success' });
       });
-      setModal({ title: 'Export complete', message: window.ove.isBrowser ? 'Enhanced video is ready. Use “Download enhanced video” in the clip row to save it to your computer.' : `Enhanced video saved to:\n${event.output}`, kind: 'success' });
+      setModal({ title: 'Export complete', message: window.ove.isBrowser
+        ? (isImageOutput ? 'Enhanced image is ready. Use “Download enhanced image” in the image row to save it to your computer.' : 'Enhanced video is ready. Use “Download enhanced video” in the clip row to save it to your computer.')
+        : `${isImageOutput ? 'Enhanced image saved to' : 'Enhanced video saved to'}:\n${event.output}`, kind: 'success' });
     }
     if (event.event === 'process_error') { setBusy(false); setCancelRequested(false); cancelRequestedRef.current = false; setStatus('Processing stopped. Start again to resume completed chunks.'); setModal({ title: 'Processing failed', message: `${event.error}\n\nCompleted chunks are retained when available. Start again with the same source, model, profile, and output path to resume.`, kind: 'error' }); }
     if (event.event === 'process_cancelled') {
@@ -247,24 +274,25 @@ export default function App() {
       localStorage.removeItem('ove:active-source');
       localStorage.removeItem('ove:pending-output');
       localStorage.removeItem('ove:last-output');
-      setVideo((current) => current ? { ...current, afterPreview: undefined, afterPreviewFrameIndex: undefined, outputUrl: undefined, outputPath: undefined } : current);
+      setMedia((current) => current ? { ...current, afterPreview: undefined, afterPreviewFrameIndex: undefined, outputUrl: undefined, outputPath: undefined } : current);
     }
   }), []);
   useEffect(() => window.ove.onMenu((name) => {
     if (name === 'menu:import') void importVideo();
+    if (name === 'menu:import-image') void importImage();
     if (name === 'menu:process') void startProcess();
     if (name === 'menu:system') setModal({ title: 'System information', message: (health?.checks || []).map((c: any) => `${c.ok ? '✓' : '○'}  ${c.name}: ${c.detail}`).join('\n') || 'Checking system…' });
   }), [health]);
 
   useEffect(() => {
-    if (!busy || !video || video.outputUrl || !totalFrames) {
+    if (!busy || !media || media.kind !== 'video' || media.outputUrl || !totalFrames) {
       previewRequestRef.current = null;
       return;
     }
-    const frameIndex = Math.min(Math.max(0, Math.floor(playbackTime * (profile === '60fps' ? 60 : video.fps || 24))), totalFrames - 1);
+    const frameIndex = Math.min(Math.max(0, Math.floor(playbackTime * (profile === '60fps' ? 60 : media.fps || 24))), totalFrames - 1);
     if (frameIndex >= completedFrames) {
       previewRequestRef.current = null;
-      setVideo((current) => current && current.afterPreview && current.afterPreviewFrameIndex !== frameIndex
+      setMedia((current) => current && current.afterPreview && current.afterPreviewFrameIndex !== frameIndex
         ? { ...current, afterPreview: undefined, afterPreviewFrameIndex: undefined } : current);
       return;
     }
@@ -274,12 +302,12 @@ export default function App() {
       if (previewRequestRef.current !== frameIndex) return;
       if (result.preview) {
         setPreviewLookupFailed(false);
-        setVideo((current) => current ? { ...current, afterPreview: result.preview, afterPreviewFrameIndex: frameIndex } : current);
+        setMedia((current) => current ? { ...current, afterPreview: result.preview, afterPreviewFrameIndex: frameIndex } : current);
       } else {
         previewRequestRef.current = null;
       }
     }).catch(() => { previewRequestRef.current = null; setPreviewLookupFailed(true); });
-  }, [busy, profile, video?.path, video?.outputUrl, video?.fps, playbackTime, completedFrames, totalFrames]);
+  }, [busy, profile, media?.path, media?.kind, media?.outputUrl, media?.fps, playbackTime, completedFrames, totalFrames]);
 
   async function importVideo() {
     const path = await window.ove.chooseVideo();
@@ -291,9 +319,36 @@ export default function App() {
       const wasBusy = busy;
       localStorage.setItem('ove:last-source', path);
       localStorage.removeItem('ove:last-output');
-      setVideo({ ...result, mediaUrl }); setPlaybackTime(0); setIsPlaying(false); setWipe(52);
+      setMediaKind('video');
+      setMedia({ kind: 'video', ...result, mediaUrl }); setPlaybackTime(0); setIsPlaying(false); setWipe(52);
       if (!wasBusy) { setProgress(0); setCompletedFrames(0); setTotalFrames(0); setPreviewLookupFailed(false); setStatus('Video ready to enhance'); }
     } catch (error) { setStatus('Could not open video'); setModal({ title: 'Import failed', message: String(error), kind: 'error' }); }
+  }
+
+  async function importImage() {
+    const path = await window.ove.chooseImage();
+    if (!path) return;
+    setStatus('Reading image…');
+    try {
+      const result = await window.ove.request('probe_image', { path });
+      const mediaUrl = await window.ove.registerMedia(path);
+      const wasBusy = busy;
+      localStorage.setItem('ove:last-source', path);
+      localStorage.removeItem('ove:last-output');
+      setMediaKind('image');
+      setMedia({ kind: 'image', ...result, mediaUrl }); setWipe(52);
+      if (!wasBusy) { setProgress(0); setCompletedFrames(0); setTotalFrames(0); setPreviewLookupFailed(false); setStatus('Image ready to upscale'); }
+    } catch (error) { setStatus('Could not open image'); setModal({ title: 'Import failed', message: String(error), kind: 'error' }); }
+  }
+
+  function selectKind(kind: MediaKind) {
+    if (busy || kind === mediaKind) return;
+    setMediaKind(kind);
+    if (media && media.kind !== kind) {
+      setMedia(null);
+      setProgress(0); setCompletedFrames(0); setTotalFrames(0); setWipe(52);
+      setStatus(kind === 'image' ? 'Ready to upscale an image' : 'Ready when you are');
+    }
   }
 
   function openSettings(section: SettingsSection = 'general') {
@@ -426,7 +481,7 @@ export default function App() {
   }
 
   async function startProcess() {
-    if (!video || busy) return;
+    if (!media || busy) return;
     if (chosen?.unsupported) {
       setModal({ title: 'Choose a compatible model', message: chosen.unsupported, kind: 'error' });
       return;
@@ -439,22 +494,28 @@ export default function App() {
       setContinueAfterDownload(true);
       return;
     }
-    const parsed = video.name.replace(/\.[^.]+$/, '');
+    const isImage = media.kind === 'image';
+    const parsed = media.name.replace(/\.[^.]+$/, '');
     const activeSource = localStorage.getItem('ove:active-source');
-    const preferredOutput = activeSource === video.path ? localStorage.getItem('ove:pending-output') || undefined : undefined;
-    const output = await window.ove.chooseOutput(`${parsed}_enhanced.mp4`, video.path, preferredOutput);
+    const preferredOutput = activeSource === media.path ? localStorage.getItem('ove:pending-output') || undefined : undefined;
+    const output = isImage
+      ? await window.ove.chooseImageOutput(`${parsed}_enhanced.png`, media.path, preferredOutput)
+      : await window.ove.chooseOutput(`${parsed}_enhanced.mp4`, media.path, preferredOutput);
     if (!output) return;
     localStorage.setItem('ove:last-output', output);
     localStorage.setItem('ove:pending-output', output);
-    localStorage.setItem('ove:last-source', video.path);
-    localStorage.setItem('ove:active-source', video.path);
+    localStorage.setItem('ove:last-source', media.path);
+    localStorage.setItem('ove:active-source', media.path);
     previewRequestRef.current = null;
     setPreviewLookupFailed(false);
     cancelRequestedRef.current = false; setCancelRequested(false);
-    setVideo((current) => current ? { ...current, outputUrl: undefined, outputPath: undefined, afterPreview: undefined, afterPreviewFrameIndex: undefined } : current);
+    setMedia((current) => current ? { ...current, outputUrl: undefined, outputPath: undefined, afterPreview: undefined, afterPreviewFrameIndex: undefined } : current);
     setCompletedFrames(0); setTotalFrames(0);
-    setBusy(true); setProgress(0); setStatus('Starting enhancement…');
-    try { await window.ove.request('start_process', { source: video.path, output, model: chosen.key, profile }); }
+    setBusy(true); setProgress(0); setStatus(isImage ? 'Starting upscaling…' : 'Starting enhancement…');
+    try {
+      await window.ove.request(isImage ? 'start_image_process' : 'start_process',
+        { source: media.path, output, model: chosen.key, profile });
+    }
     catch (error) { setBusy(false); setModal({ title: 'Could not start processing', message: String(error), kind: 'error' }); }
   }
 
@@ -475,7 +536,7 @@ export default function App() {
 
   async function togglePlayback() {
     const source = sourceVideoRef.current;
-    if (!source || !video?.mediaUrl) return;
+    if (!source || !media?.mediaUrl) return;
     const enhanced = enhancedVideoRef.current;
     if (source.paused) {
       if (enhanced && enhanced.readyState >= 1) enhanced.currentTime = source.currentTime;
@@ -493,7 +554,7 @@ export default function App() {
   }
 
   function seekPlayback(value: number) {
-    const time = Math.max(0, Math.min(value, video?.duration || 0));
+    const time = Math.max(0, Math.min(value, media?.duration || 0));
     setPlaybackTime(time);
     const source = sourceVideoRef.current;
     const enhanced = enhancedVideoRef.current;
@@ -519,7 +580,7 @@ export default function App() {
     {!window.ove.isBrowser && <aside className={`app-sidebar ${sidebarCollapsed ? 'is-collapsed' : ''}`}>
       <div className="sidebar-brand">
         <div className="brand-mark"><Sparkles size={19} /></div>
-        <div className="sidebar-brand-copy"><strong>Vesper</strong><small>Video enhancer</small></div>
+        <div className="sidebar-brand-copy"><strong>Vesper</strong><small>Media enhancer</small></div>
         <button className="sidebar-collapse" aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}>
           {sidebarCollapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
         </button>
@@ -542,7 +603,13 @@ export default function App() {
         ? <button className="quiet-button" title="Back to editor" aria-label="Back to editor" onClick={returnToWorkspace}><ArrowLeft size={15} /> Back to editor</button>
         : <button className="quiet-button" title="Settings" aria-label="Settings" onClick={() => openSettings()}><Settings size={15} /> Settings</button>)}
       <button className="quiet-button system-button" title="System information" aria-label="System information" onClick={() => setModal({ title: 'System information', message: (health?.checks || []).map((c: any) => `${c.ok ? '✓' : '○'}  ${c.name}: ${c.detail}`).join('\n') || 'Checking system…' })}><Activity size={15} /> System</button>
-      {!settingsOpen && <button className="primary small import-button" title="Import video" aria-label="Import video" onClick={() => void importVideo()}><Plus size={16} /> Import video</button>}
+      {!settingsOpen && <>
+        <div className="mode-toggle" role="group" aria-label="Media type">
+          <button className={mediaKind === 'video' ? 'selected' : ''} title="Enhance video" aria-pressed={mediaKind === 'video'} disabled={busy} onClick={() => selectKind('video')}><Film size={13} /> Video</button>
+          <button className={mediaKind === 'image' ? 'selected' : ''} title="Upscale image" aria-pressed={mediaKind === 'image'} disabled={busy} onClick={() => selectKind('image')}><ImageIcon size={13} /> Image</button>
+        </div>
+        <button className="primary small import-button" title={mediaKind === 'image' ? 'Import image' : 'Import video'} aria-label={mediaKind === 'image' ? 'Import image' : 'Import video'} onClick={() => void (mediaKind === 'image' ? importImage() : importVideo())}><Plus size={16} /> {mediaKind === 'image' ? 'Import image' : 'Import video'}</button>
+      </>}
     </header>
 
     {settingsOpen ? <section className="settings-page">
@@ -563,7 +630,7 @@ export default function App() {
               <div className="setting-row">
                 <div className="setting-copy"><strong>Default output profile</strong><span>Used when you start a new enhancement.</span></div>
                 <div className="setting-segmented" role="group" aria-label="Default output profile">
-                  {outputProfiles.map((item) => <button key={item.id} className={profile === item.id ? 'selected' : ''} onClick={() => setProfile(item.id)} disabled={busy}>{item.label}</button>)}
+                  {visibleProfiles.map((item) => <button key={item.id} className={profile === item.id ? 'selected' : ''} onClick={() => setProfile(item.id)} disabled={busy}>{item.label}</button>)}
                 </div>
               </div>
               <div className="setting-row">
@@ -633,40 +700,50 @@ export default function App() {
     </section> : <section className="workspace">
       <div className="viewer-column">
         <div className="viewer-toolbar">
-          <div><span className="eyebrow">PREVIEW</span><h1>{video?.name || 'Your next remaster starts here'}</h1></div>
+          <div><span className="eyebrow">PREVIEW</span><h1>{media?.name || (mediaKind === 'image' ? 'Your next sharper image starts here' : 'Your next remaster starts here')}</h1></div>
           <button className="icon-button" title="Fit preview"><Maximize2 size={16} /></button>
         </div>
-        <div className={`viewer ${video ? 'has-video' : ''}`}>
-          {video?.mediaUrl ? <>
-            <video ref={sourceVideoRef} className="preview-image" src={video.mediaUrl} playsInline preload="auto" onLoadedMetadata={() => seekPlayback(playbackTime)} onTimeUpdate={syncEnhancedPlayback} onEnded={stopPlayback} />
-            {video.outputUrl
-              ? <video ref={enhancedVideoRef} className="preview-image after-image" src={video.outputUrl} muted playsInline preload="auto" style={{ clipPath: `inset(0 0 0 ${wipe}%)` }} onLoadedMetadata={() => seekPlayback(playbackTime)} />
+        <div className={`viewer ${media ? 'has-video' : ''}`}>
+          {media?.mediaUrl ? (media.kind === 'image' ? <>
+            <img className="preview-image" src={media.mediaUrl} alt={media.name} />
+            {media.outputUrl
+              ? <img className="preview-image after-image" src={media.outputUrl} alt="Enhanced image" style={{ clipPath: `inset(0 0 0 ${wipe}%)` }} />
+              : media.afterPreview
+                ? <img className="preview-image after-image" src={media.afterPreview} alt="Enhanced preview" style={{ clipPath: `inset(0 0 0 ${wipe}%)` }} />
+                : <div className="after-placeholder" style={{ clipPath: `inset(0 0 0 ${wipe}%)` }}><LoaderCircle className={busy ? 'spin' : ''} size={18} />{busy ? 'Upscaling your image…' : 'Enhanced preview appears here after processing'}</div>}
+            <div className="wipe-line" style={{ left: `${wipe}%` }} />
+            <span className="image-tag before-tag">ORIGINAL</span><span className="image-tag after-tag">ENHANCED</span>
+            <input aria-label="Before and after comparison" className="wipe-input" type="range" min="0" max="100" value={wipe} disabled={!media.afterPreview && !media.outputUrl} onChange={(event) => setWipe(Number(event.target.value))} />
+          </> : <>
+            <video ref={sourceVideoRef} className="preview-image" src={media.mediaUrl} playsInline preload="auto" onLoadedMetadata={() => seekPlayback(playbackTime)} onTimeUpdate={syncEnhancedPlayback} onEnded={stopPlayback} />
+            {media.outputUrl
+              ? <video ref={enhancedVideoRef} className="preview-image after-image" src={media.outputUrl} muted playsInline preload="auto" style={{ clipPath: `inset(0 0 0 ${wipe}%)` }} onLoadedMetadata={() => seekPlayback(playbackTime)} />
               : enhancedFrameIsCurrent
                 ? <img className="preview-image after-image" src={frameAfter} style={{ clipPath: `inset(0 0 0 ${wipe}%)` }} />
               : <div className="after-placeholder" style={{ clipPath: `inset(0 0 0 ${wipe}%)` }}><LoaderCircle className={busy && !previewLookupFailed ? 'spin' : ''} size={18} />{busy ? currentFrameIndex < completedFrames ? previewLookupFailed ? 'Live frame preview is unavailable for this run; the final comparison will appear after export.' : 'Loading enhanced frame…' : `Frame ${currentFrameIndex + 1} is not upscaled yet` : 'Enhanced preview appears here after processing'}</div>}
             <div className="wipe-line" style={{ left: `${wipe}%` }} />
-            <span className="image-tag before-tag">ORIGINAL</span><span className="image-tag after-tag">ENHANCED{video.outputUrl ? '' : video.afterPreviewFrameIndex != null ? ` · FRAME ${video.afterPreviewFrameIndex + 1}` : ''}</span>
-            <input aria-label="Before and after comparison" className="wipe-input" type="range" min="0" max="100" value={wipe} disabled={!frameAfter && !video.outputUrl} onChange={(event) => setWipe(Number(event.target.value))} />
-          </> : <div className="empty-preview">
-            <div className="empty-icon">{busy ? <LoaderCircle className="spin" size={25} /> : <Film size={27} />}</div>
-            <h2>{busy ? 'Processing is still running' : 'Bring a clip into focus'}</h2>
-            <p>{busy ? 'The preview was disconnected while the interface refreshed. Reimport the same source video to reconnect the preview; processing will continue.' : 'Import a video to inspect a frame and prepare an enhancement.'}</p>
-            <button className="primary" onClick={() => void importVideo()}><Upload size={16} /> {busy ? 'Reconnect source video' : 'Choose a video'}</button>
-            {!busy && <span className="format-note">MP4 · MOV · MKV · WEBM</span>}
+            <span className="image-tag before-tag">ORIGINAL</span><span className="image-tag after-tag">ENHANCED{media.outputUrl ? '' : media.afterPreviewFrameIndex != null ? ` · FRAME ${media.afterPreviewFrameIndex + 1}` : ''}</span>
+            <input aria-label="Before and after comparison" className="wipe-input" type="range" min="0" max="100" value={wipe} disabled={!frameAfter && !media.outputUrl} onChange={(event) => setWipe(Number(event.target.value))} />
+          </>) : <div className="empty-preview">
+            <div className="empty-icon">{busy ? <LoaderCircle className="spin" size={25} /> : mediaKind === 'image' ? <ImageIcon size={27} /> : <Film size={27} />}</div>
+            <h2>{busy ? 'Processing is still running' : mediaKind === 'image' ? 'Bring a photo into focus' : 'Bring a clip into focus'}</h2>
+            <p>{busy ? 'The preview was disconnected while the interface refreshed. Reimport the same source to reconnect the preview; processing will continue.' : mediaKind === 'image' ? 'Import an image to inspect it and prepare an upscale.' : 'Import a video to inspect a frame and prepare an enhancement.'}</p>
+            <button className="primary" onClick={() => void (mediaKind === 'image' ? importImage() : importVideo())}><Upload size={16} /> {busy ? mediaKind === 'image' ? 'Reconnect source image' : 'Reconnect source video' : mediaKind === 'image' ? 'Choose an image' : 'Choose a video'}</button>
+            {!busy && <span className="format-note">{mediaKind === 'image' ? 'PNG · JPG · WEBP · BMP · TIFF' : 'MP4 · MOV · MKV · WEBM'}</span>}
           </div>}
-          <div className="viewer-corner"><span className="live-dot" /> {video ? 'SOURCE FRAME' : 'LOCAL WORKSPACE'}</div>
+          <div className="viewer-corner"><span className="live-dot" /> {media ? media.kind === 'image' ? 'SOURCE IMAGE' : 'SOURCE FRAME' : 'LOCAL WORKSPACE'}</div>
         </div>
-        <div className="transport">
-          <div className="transport-time">{timecode(playbackTime)}<span> / {video ? timecode(video.duration) : '00:00'}</span></div>
-          <input aria-label="Seek video" title={busy && totalFrames ? `${completedFrames} of ${totalFrames} frames enhanced. Seek within the green section to preview them.` : 'Drag to seek'} className="timeline-input" type="range" min="0" max={video?.duration || 0} step="0.01" value={Math.min(playbackTime, video?.duration || 0)} style={{ background: timelineBackground }} disabled={!video} onChange={(event) => seekPlayback(Number(event.target.value))} />
-          <button className="icon-button" title={isPlaying ? 'Pause' : 'Play'} disabled={!video?.mediaUrl} onClick={() => void togglePlayback()}>{isPlaying ? <Pause size={15} /> : <Play size={15} />}</button>
-        </div>
+        {media?.kind === 'video' && <div className="transport">
+          <div className="transport-time">{timecode(playbackTime)}<span> / {media ? timecode(media.duration || 0) : '00:00'}</span></div>
+          <input aria-label="Seek video" title={busy && totalFrames ? `${completedFrames} of ${totalFrames} frames enhanced. Seek within the green section to preview them.` : 'Drag to seek'} className="timeline-input" type="range" min="0" max={media?.duration || 0} step="0.01" value={Math.min(playbackTime, media?.duration || 0)} style={{ background: timelineBackground }} disabled={!media} onChange={(event) => seekPlayback(Number(event.target.value))} />
+          <button className="icon-button" title={isPlaying ? 'Pause' : 'Play'} disabled={!media?.mediaUrl} onClick={() => void togglePlayback()}>{isPlaying ? <Pause size={15} /> : <Play size={15} />}</button>
+        </div>}
         <div className="clip-row">
-          <div className="clip-thumb">{video?.preview && <img src={video.preview} />}</div>
-          <div className="clip-info"><strong>{video?.name || (busy ? 'Processing job active' : 'No clip loaded')}</strong><span>{video ? `${dimensions}  ·  ${video.fps.toFixed(2)} fps  ·  ${timecode(video.duration)}` : busy ? 'Reconnect its source to restore the preview' : 'Import a video to begin'}</span></div>
-          {video && <span className="audio-pill">{video.hasAudio ? '♫ Audio included' : 'No audio'}</span>}
-          {video?.outputPath && window.ove.downloadMedia && <button className="quiet-button" onClick={() => void window.ove.downloadMedia?.(video.outputPath!)}><Download size={15} /> Download enhanced video</button>}
-          <button className="quiet-button" onClick={() => void importVideo()}><FolderOpen size={15} /> {video ? 'Replace' : 'Browse'}</button>
+          <div className="clip-thumb">{media?.preview && <img src={media.preview} />}</div>
+          <div className="clip-info"><strong>{media?.name || (busy ? 'Processing job active' : mediaKind === 'image' ? 'No image loaded' : 'No clip loaded')}</strong><span>{media ? media.kind === 'image' ? `${media.width} × ${media.height} px · still image` : `${dimensions}  ·  ${(media.fps || 0).toFixed(2)} fps  ·  ${timecode(media.duration || 0)}` : busy ? 'Reconnect its source to restore the preview' : mediaKind === 'image' ? 'Import an image to begin' : 'Import a video to begin'}</span></div>
+          {media?.kind === 'video' && <span className="audio-pill">{media.hasAudio ? '♫ Audio included' : 'No audio'}</span>}
+          {media?.outputPath && window.ove.downloadMedia && <button className="quiet-button" onClick={() => void window.ove.downloadMedia?.(media.outputPath!)}><Download size={15} /> Download enhanced {media.kind === 'image' ? 'image' : 'video'}</button>}
+          <button className="quiet-button" onClick={() => void (media?.kind === 'image' ? importImage() : importVideo())}><FolderOpen size={15} /> {media ? 'Replace' : 'Browse'}</button>
         </div>
       </div>
 
@@ -697,11 +774,15 @@ export default function App() {
           </> : <div className="no-enabled-models"><span>No models enabled</span><button className="manage-models-link" onClick={() => openSettings('models')}>Enable models in Settings <span>›</span></button></div>}
         </section>
         <section className="control-section sizing-section">
-          <div className="section-title"><span>Profiles</span><span className="subtle">{outputProfiles.find((item) => item.id === profile)?.dimensions}</span></div>
+          <div className="section-title"><span>Profiles</span><span className="subtle">{profileBoundsLabel(visibleProfiles.find((item) => item.id === profile) || outputProfiles[1], media)}</span></div>
           <div className="segmented profile-segmented" role="group" aria-label="Output profile">
-            {outputProfiles.map((item) => <button key={item.id} className={profile === item.id ? 'selected' : ''} onClick={() => setProfile(item.id)} disabled={busy} title={`${item.label} · ${item.dimensions}`}>{item.label}</button>)}
+            {visibleProfiles.map((item) => <button key={item.id} className={profile === item.id ? 'selected' : ''} onClick={() => setProfile(item.id)} disabled={busy} title={`${item.label} · ${profileBoundsLabel(item, media)}`}>{item.label}</button>)}
           </div>
-          <p className="resolution">{profile === '60fps' ? video ? `${outputDimensions(video, profile)} · interpolated to 60 FPS` : 'Preserves source resolution · interpolates to 60 FPS' : video ? `${outputDimensions(video, profile)} · preserves source aspect ratio` : 'Output resolution appears after import'}</p>
+          <p className="resolution">{mediaKind === 'image'
+            ? media ? `${outputDimensions(media, profile)} · preserves source aspect ratio` : 'Output resolution appears after import'
+            : profile === '60fps'
+              ? media ? `${outputDimensions(media, profile)} · interpolated to 60 FPS` : 'Preserves source resolution · interpolates to 60 FPS'
+              : media ? `${outputDimensions(media, profile)} · preserves source aspect ratio` : 'Output resolution appears after import'}</p>
         </section>
         <section className="control-section engine-section">
           <div className="section-title"><span>Processing engine</span><ShieldCheck size={15} /></div>
@@ -713,7 +794,7 @@ export default function App() {
           <div className="progress-track large"><i style={{ width: `${progress}%` }} /></div>
           {busy
             ? <button className="process-button cancel-button" disabled={cancelRequested} onClick={() => void cancelProcessing()}><X size={16} /> {cancelRequested ? 'Cancelling…' : 'Cancel processing'}</button>
-            : <button className="process-button" disabled={!canProcess} onClick={() => void startProcess()}><Play size={15} fill="currentColor" /> Start processing <span>⌘ ↵</span></button>}
+            : <button className="process-button" disabled={!canProcess} onClick={() => void startProcess()}><Play size={15} fill="currentColor" /> {mediaKind === 'image' ? 'Start upscaling' : 'Start processing'} <span>⌘ ↵</span></button>}
           <p className="privacy"><ShieldCheck size={13} /> Media stays on this device</p>
         </div>
       </aside>

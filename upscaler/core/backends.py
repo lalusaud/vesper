@@ -160,6 +160,95 @@ class RealESRGANBackend(VideoBackend):
             raise RuntimeError(message)
         progress(100, "Upscaling complete")
 
+class RealESRGANImageBackend:
+    """Adapter for xinntao/Real-ESRGAN's official image inference script.
+
+    Shares the engine checkout, isolated runtime, and model library with
+    RealESRGANBackend, but runs the still-image runner and writes a single
+    upscaled PNG instead of a video."""
+    name = "Real-ESRGAN"
+
+    def __init__(self, repo: str | Path, python: str | None = None, model_name: str = "realesr-general-x4v3",
+                 runtime: str | Path = DEFAULT_ENGINE_RUNTIME):
+        self.repo = Path(repo).expanduser()
+        self.runtime = Path(runtime).expanduser()
+        self.script_path: Path | None = None
+        self.cancel_event = threading.Event()
+        self._process_lock = threading.Lock()
+        self._process: subprocess.Popen | None = None
+        if python:
+            self.python = python
+        else:
+            suffix = Path("Scripts/python.exe") if os.name == "nt" else Path("bin/python")
+            candidates = (self.repo / ".venv" / suffix, self.repo / "venv" / suffix)
+            self.python = str(next((p for p in candidates if p.is_file()), Path(sys.executable)))
+        self.model_name = model_name
+
+    def prepare(self, progress: Progress) -> None:
+        self.python = str(ensure_realesrgan(self.repo, self.runtime, progress, self.cancel_event))
+        self.script_path = self.runtime / "inference_realesrgan_image.py"
+
+    def cancel(self) -> None:
+        self.cancel_event.set()
+        with self._process_lock:
+            process = self._process
+        if process and process.poll() is None:
+            process.terminate()
+
+    def run(self, source: Path, output_dir: Path, scale: float, progress: Progress,
+            tile: int = 0) -> Path:
+        """Upscale one still image and return the path of the produced PNG."""
+        if self.cancel_event.is_set():
+            raise ProcessingCancelled("Processing cancelled by user")
+        script = self.script_path or (self.repo / "inference_realesrgan.py")
+        if not script.is_file():
+            raise FileNotFoundError(f"Real-ESRGAN image script not found: {script}\nClone https://github.com/xinntao/Real-ESRGAN and install its requirements.")
+        model = get_model(self.model_name)
+        download_model(model, progress=progress)
+        if self.cancel_event.is_set():
+            raise ProcessingCancelled("Processing cancelled by user")
+        expose_weights_to_upstream(self.repo, model)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        cmd = [self.python, str(script), "-i", str(source), "-n", model.key,
+               "-s", str(scale), "--suffix", "upscaled", "--ext", "png",
+               "--tile", str(tile), "-o", str(output_dir)]
+        env = os.environ.copy()
+        env.setdefault("PYTHONUNBUFFERED", "1")
+        existing_pythonpath = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = str(self.repo) + (os.pathsep + existing_pythonpath if existing_pythonpath else "")
+        proc = subprocess.Popen(cmd, cwd=self.repo, env=env, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, bufsize=1)
+        with self._process_lock:
+            self._process = proc
+        if self.cancel_event.is_set() and proc.poll() is None:
+            proc.terminate()
+        assert proc.stdout
+        recent_output: deque[str] = deque(maxlen=40)
+        for line in proc.stdout:
+            recent_output.append(line.rstrip())
+            if self.cancel_event.is_set() and proc.poll() is None:
+                proc.terminate()
+        code = proc.wait()
+        with self._process_lock:
+            self._process = None
+        if self.cancel_event.is_set():
+            raise ProcessingCancelled("Processing cancelled by user")
+        if code:
+            detail = "\n".join(recent_output).strip()
+            message = f"Real-ESRGAN image inference exited with status {code}."
+            if detail:
+                message += f"\nRecent engine output:\n{detail}"
+            else:
+                message += " No diagnostic output was reported. Check its PyTorch device support, dependencies, and model weights."
+            raise RuntimeError(message)
+        produced = output_dir / f"{source.stem}_upscaled.png"
+        if not produced.is_file():
+            candidates = sorted(output_dir.glob("*_upscaled.png"))
+            if not candidates:
+                raise RuntimeError("Real-ESRGAN completed without producing an upscaled image")
+            produced = candidates[0]
+        return produced
+
 def seedvr2_command(python: str, repo: Path, source: Path, output: Path, checkpoint: str,
                     models_dir: Path, resolution: int) -> list[str]:
     """Build the SeedVR2-CLI invocation. SDPA attention is used because the sparse

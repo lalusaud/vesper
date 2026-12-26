@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 from uuid import uuid4
 
 from . import desktop_bridge
+from .core.probe import IMAGE_EXTENSIONS
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 WEB_DATA_DIR = PROJECT_DIR / "web-data"
@@ -21,6 +22,7 @@ OUTPUT_DIR = WEB_DATA_DIR / "outputs"
 MEDIA_LOCK = threading.Lock()
 MEDIA_FILES: dict[str, Path] = {}
 VIDEO_EXTENSIONS = {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi"}
+OUTPUT_EXTENSIONS = {".mp4", ".png"}
 ALLOWED_HOSTS = {"127.0.0.1:8765", "localhost:8765", "127.0.0.1:5173", "localhost:5173", "127.0.0.1:5174", "localhost:5174"}
 ALLOWED_ORIGINS = {"http://127.0.0.1:5173", "http://localhost:5173", "http://127.0.0.1:5174", "http://localhost:5174", "http://127.0.0.1:8765", "http://localhost:8765"}
 LOOPBACK_CLIENTS = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
@@ -268,11 +270,11 @@ class BrowserHandler(BaseHTTPRequestHandler):
     def _upload(self, query: dict[str, list[str]]) -> None:
         name = Path(unquote((query.get("name") or ["video.mp4"])[0])).name
         suffix = Path(name).suffix.lower()
-        if suffix not in VIDEO_EXTENSIONS:
-            raise ValueError("Choose an MP4, MOV, MKV, WEBM, AVI, or M4V video.")
+        if suffix not in VIDEO_EXTENSIONS and suffix not in IMAGE_EXTENSIONS:
+            raise ValueError("Choose an MP4, MOV, MKV, WEBM, AVI, or M4V video, or a PNG, JPG, WEBP, BMP, or TIFF image.")
         length = int(self.headers.get("Content-Length", "0"))
         if length <= 0:
-            raise ValueError("The selected video is empty.")
+            raise ValueError("The selected file is empty.")
         UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
         target = UPLOAD_DIR / f"{uuid4().hex}_{name}"
         remaining = length
@@ -281,7 +283,7 @@ class BrowserHandler(BaseHTTPRequestHandler):
                 while remaining:
                     chunk = self.rfile.read(min(1024 * 1024, remaining))
                     if not chunk:
-                        raise ValueError("The browser upload ended before the full video arrived.")
+                        raise ValueError("The browser upload ended before the full file arrived.")
                     output.write(chunk)
                     remaining -= len(chunk)
         except Exception:
@@ -295,25 +297,28 @@ class BrowserHandler(BaseHTTPRequestHandler):
     def _new_output(self, suggested: str) -> Path:
         name = Path(suggested).name
         stem = Path(name).stem or "enhanced"
+        suffix = Path(name).suffix.lower()
+        if suffix not in OUTPUT_EXTENSIONS:
+            suffix = ".mp4"
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-        candidate = OUTPUT_DIR / (name if Path(name).suffix.lower() == ".mp4" else f"{stem}.mp4")
-        suffix = 2
+        candidate = OUTPUT_DIR / f"{stem}{suffix}"
+        counter = 2
         while candidate.exists():
-            candidate = OUTPUT_DIR / f"{stem}_{suffix}.mp4"
-            suffix += 1
+            candidate = OUTPUT_DIR / f"{stem}_{counter}{suffix}"
+            counter += 1
         return candidate
 
     def _resume_output(self, preferred: str) -> Path:
         path = _inside(preferred, OUTPUT_DIR)
-        if path.suffix.lower() != ".mp4":
-            raise ValueError("Enhanced video exports must use the MP4 format.")
+        if path.suffix.lower() not in OUTPUT_EXTENSIONS:
+            raise ValueError("Enhanced exports must use the MP4 or PNG format.")
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         return path
 
     def _validate_request_paths(self, method: str, params: dict) -> None:
-        if method == "probe_video":
+        if method in {"probe_video", "probe_image"}:
             params["path"] = str(_inside(params["path"], UPLOAD_DIR))
-        elif method == "start_process":
+        elif method in {"start_process", "start_image_process"}:
             params["source"] = str(_inside(params["source"], UPLOAD_DIR))
             params["output"] = str(_inside(params["output"], OUTPUT_DIR))
         elif method not in {"health", "process_status", "preview_frame", "cancel_process", "download_model"}:

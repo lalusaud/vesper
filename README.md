@@ -1,6 +1,6 @@
 # Vesper
 
-A local-first desktop MVP for Windows, macOS, and Linux. The primary desktop shell is Electron + React; a small Python service coordinates FFmpeg, Real-ESRGAN, and SeedVR2 processing. A PySide6 interface remains available as a fallback. This is an early vertical slice, not a Topaz Video AI replacement. The default general-scenes Real-ESRGAN model is a compact general-purpose option; upstream model documentation should be reviewed for quality and performance tradeoffs.
+A local-first desktop MVP for Windows, macOS, and Linux that upscales both video and still images. The primary desktop shell is Electron + React; a small Python service coordinates FFmpeg, Real-ESRGAN, and SeedVR2 processing. A PySide6 interface remains available as a fallback. This is an early vertical slice, not a Topaz Video AI replacement. The default general-scenes Real-ESRGAN model is a compact general-purpose option; upstream model documentation should be reviewed for quality and performance tradeoffs.
 
 ## Screenshots
 
@@ -15,7 +15,8 @@ A local-first desktop MVP for Windows, macOS, and Linux. The primary desktop she
 ## Features
 
 - Import common video formats, inspect dimensions, frame rate, duration, and audio presence.
-- HD (1280×720), Full HD (1920×1080), and 4K (3840×2160) output profiles, fitted to each source's aspect ratio, plus a 60 FPS RIFE interpolation profile that preserves source dimensions.
+- Upscale still images (PNG, JPEG, WEBP, BMP, TIFF) with the Real-ESRGAN models. Switch the workspace to **Image** mode, pick an HD, Full HD, or 4K profile, and export a lossless PNG; large photos are upscaled in tiles to bound GPU memory.
+- HD (1280×720), Full HD (1920×1080), and 4K (3840×2160) output profiles, fitted to each source's aspect ratio and orientation — vertical sources use the profile rotated (Full HD means 1080×1920), and rotation metadata is honored. Plus a 60 FPS RIFE interpolation profile that preserves source dimensions.
 - Real-ESRGAN video inference, scaled to fit the selected output profile.
 - SeedVR2 diffusion restoration (ByteDance's one-step video restoration, via the Apache-2.0 SeedVR2-CLI wrapper) as an alternative engine: offered only when an NVIDIA CUDA GPU is detected and offered with per-model GPU-memory requirements. SeedVR2 is far slower per frame than Real-ESRGAN but often restores fine detail in one step.
 - Selectable official video models with downloaded/not-downloaded status and a size confirmation before fetching weights.
@@ -32,7 +33,7 @@ To use the app in a regular browser, create the project environment once if you 
 npm run web
 ```
 
-Open `http://127.0.0.1:5174`. Browser mode uses the browser's video picker, uploads the selected video to a local project folder, runs inference on this computer, and offers the finished export as a browser download. Browser exports are stored in the ignored `web-data/outputs/` folder. Desktop exports default to the source video's folder. Uploaded videos are deleted after 72 hours by default; set `VESPER_UPLOAD_TTL_HOURS` (0 disables deletion) to change retention. The browser API listens only on loopback; it is not exposed to other devices.
+Open `http://127.0.0.1:5174`. Browser mode uses the browser's video or image picker, uploads the selected file to a local project folder, runs inference on this computer, and offers the finished export as a browser download. Browser exports are stored in the ignored `web-data/outputs/` folder. Desktop exports default to the source video's folder. Uploaded files are deleted after 72 hours by default; set `VESPER_UPLOAD_TTL_HOURS` (0 disables deletion) to change retention. The browser API listens only on loopback; it is not exposed to other devices.
 
 ## Docker on Linux servers and DGX Spark
 
@@ -193,9 +194,10 @@ For a short sample, choose a source with audio and export to MP4. The output is 
 
 ## Architecture
 
-- `core/probe.py`: FFprobe metadata and basic system checks.
-- `core/backends.py`: `VideoBackend` interface, Real-ESRGAN, SeedVR2, and RIFE adapters, plus a future temporal-restoration slot.
+- `core/probe.py`: FFprobe metadata for video and still images, and basic system checks.
+- `core/backends.py`: `VideoBackend` interface, Real-ESRGAN, SeedVR2, and RIFE adapters, a Real-ESRGAN still-image adapter, plus a future temporal-restoration slot.
 - `core/pipeline.py`: model call, frame normalization, FFmpeg encode/mux.
+- `core/image_pipeline.py`: still-image upscale, profile fitting, and PNG export.
 - `desktop/main.cjs` and `desktop/preload.cjs`: secure Electron shell and native file dialogs.
 - `renderer/src`: React desktop workspace, model library, comparison viewer, and progress controls.
 - `upscaler/desktop_bridge.py`: JSON-lines bridge to the Python processing service.
@@ -207,7 +209,8 @@ For a short sample, choose a source with audio and export to MP4. The output is 
 - Windows, macOS, and Linux use the same Electron/React UI and FFmpeg workflow. Inference acceleration depends on the platform: NVIDIA CUDA on compatible Windows/Linux systems, Apple MPS on supported Apple Silicon systems, or CPU fallback.
 - DGX Spark GB10 is ARM64. The slim Spark profile installs CUDA PyTorch aarch64 wheels at first run and was smoke-tested on GB10 hardware (sm_121 is served by the wheels' Blackwell forward-compatible kernels); the NGC fallback profile reuses the NVIDIA PyTorch container's preinstalled stack instead. Long-running throughput on Spark still needs validation before production use.
 - FFmpeg export currently uses `libx264`; ensure the installed FFmpeg build includes it. Audio is stream-copied, so an unusual source audio codec may not fit MP4; transcode audio or choose a different container if muxing fails.
-- The backend selects `realesr-general-x4v3` for general scenes. The model has a native 4× output scale; Vesper adjusts its output to fit the selected HD, Full HD, or 4K profile while retaining the source aspect ratio. Actual dimensions can be slightly smaller than the profile bounds for non-16:9 sources.
+- The backend selects `realesr-general-x4v3` for general scenes. The model has a native 4× output scale; Vesper adjusts its output to fit the selected HD, Full HD, or 4K profile while retaining the source aspect ratio. Portrait sources are fitted inside the profile with its dimensions swapped, so vertical content uses the full profile budget (e.g. 1080×1920 for Full HD). Actual dimensions can be slightly smaller than the profile bounds for non-16:9 sources.
+- Image upscaling uses the same Real-ESRGAN engine and model library as video, but only the Real-ESRGAN models are offered (RIFE interpolates frames and SeedVR2 restores video). Images export as lossless PNG; the 60 FPS profile is video-only.
 
 ## Licensing
 
