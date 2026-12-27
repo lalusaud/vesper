@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-26
+
+### Fixed
+
+- **macOS DMG no longer reports "damaged".** The build now ad-hoc signs the app bundle through an electron-builder `afterPack` hook (`scripts/after-pack.cjs`). With `identity: null` (no Developer ID), electron-builder skipped signing, leaving the bundle with only the arm64 linker's signature and no sealed resources — an invalid signature that Gatekeeper flagged as "Vesper is damaged" for downloaded DMGs. The app is still un-notarized, so first launch needs a one-time approval (System Settings → Open Anyway) or `xattr -cr /Applications/Vesper.app`.
+
 ## [0.3.1] - 2026-12-26
 
 ### Added
@@ -38,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Rotated sources (e.g. phone videos stored landscape with a rotation tag) previously had output dimensions computed from the stored orientation, which could squash the result. Probing now reports display orientation, so the profile fit matches the decoded frames.
 
-[Unreleased]: https://github.com/lalusaud/vesper/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/lalusaud/vesper/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/lalusaud/vesper/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/lalusaud/vesper/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/lalusaud/vesper/compare/v0.2.0...v0.3.0

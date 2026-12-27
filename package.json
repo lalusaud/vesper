@@ -1,6 +1,6 @@
 {
   "name": "vesper-desktop",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "description": "Cross-platform local video enhancement desktop app",
   "main": "desktop/main.cjs",
@@ -56,6 +56,7 @@
         "to": "bin"
       }
     ],
+    "afterPack": "scripts/after-pack.cjs",
     "mac": {
       "category": "public.app-category.video",
       "target": [
