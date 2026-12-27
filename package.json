@@ -1,6 +1,6 @@
 {
   "name": "vesper-desktop",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "Cross-platform local video enhancement desktop app",
   "main": "desktop/main.cjs",
@@ -39,15 +39,32 @@
       "package.json"
     ],
     "extraResources": [
-      { "from": "renderer-dist", "to": "renderer-dist" },
-      { "from": "upscaler", "to": "upscaler" },
-      { "from": "build-resources/python", "to": "python" },
-      { "from": "build-resources/bin", "to": "bin" }
+      {
+        "from": "renderer-dist",
+        "to": "renderer-dist"
+      },
+      {
+        "from": "upscaler",
+        "to": "upscaler"
+      },
+      {
+        "from": "build-resources/python",
+        "to": "python"
+      },
+      {
+        "from": "build-resources/bin",
+        "to": "bin"
+      }
     ],
     "mac": {
       "category": "public.app-category.video",
       "target": [
-        { "target": "dmg", "arch": ["arm64"] }
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        }
       ],
       "identity": null,
       "icon": "build/icon.icns",
@@ -59,8 +76,16 @@
     "dmg": {
       "title": "Vesper ${version}",
       "contents": [
-        { "x": 130, "y": 220 },
-        { "x": 410, "y": 220, "type": "link", "path": "/Applications" }
+        {
+          "x": 130,
+          "y": 220
+        },
+        {
+          "x": 410,
+          "y": 220,
+          "type": "link",
+          "path": "/Applications"
+        }
       ]
     }
   }

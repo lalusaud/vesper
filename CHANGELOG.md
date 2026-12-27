@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-26
+
+### Added
+
+- **macOS DMG distribution.** `npm run dist` now builds an installable, self-contained Apple Silicon disk image (`release/Vesper-<version>-arm64.dmg`). A portable CPython 3.12 runtime and arm64 ffmpeg/ffprobe 9.1 ship inside the app, so a clean Mac needs no Python or FFmpeg installed. Engine, model, and web-data directories relocate to `~/Library/Application Support` via `VESPER_DATA_DIR`, because a packaged `.app` bundle is read-only. The build is unsigned for now — on first launch, right-click the app and choose Open.
+- `scripts/stage-resources.cjs` stages the bundled runtime into the app (downloads are cached in `.cache/`), and `build/icon.png` / `build/icon.icns` provide a placeholder app icon until a logo lands.
+
+### Fixed
+
+- Production renderer builds now emit relative asset paths (`base: './'`). The packaged app loads the renderer over `file://`, where Vite's default absolute `/assets/...` paths resolved to the filesystem root — leaving a blank window and never starting the backend.
+
 ## [0.3.0] - 2026-12-26
 
 ### Added
@@ -27,5 +38,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Rotated sources (e.g. phone videos stored landscape with a rotation tag) previously had output dimensions computed from the stored orientation, which could squash the result. Probing now reports display orientation, so the profile fit matches the decoded frames.
 
-[Unreleased]: https://github.com/lalusaud/vesper/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/lalusaud/vesper/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/lalusaud/vesper/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/lalusaud/vesper/compare/v0.2.0...v0.3.0
