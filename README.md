@@ -2,6 +2,12 @@
 
 A local-first desktop MVP for Windows, macOS, and Linux that upscales both video and still images. The primary desktop shell is Electron + React; a small Python service coordinates FFmpeg, Real-ESRGAN, and SeedVR2 processing. A PySide6 interface remains available as a fallback. This is an early vertical slice, not a Topaz Video AI replacement. The default general-scenes Real-ESRGAN model is a compact general-purpose option; upstream model documentation should be reviewed for quality and performance tradeoffs.
 
+## Download
+
+**macOS (Apple Silicon):** grab the `Vesper-<version>-arm64.dmg` asset from the [latest release](https://github.com/lalusaud/vesper/releases/latest), open it, and drag Vesper into Applications. The disk image is self-contained — a portable Python runtime and FFmpeg/FFprobe ship inside the app, so a clean Mac needs no Python, FFmpeg, or Node installation. The build is unsigned for now: on first launch, right-click the app and choose **Open** to clear the Gatekeeper prompt. Engine and model downloads then land in `~/Library/Application Support`.
+
+Windows and Linux installers are not published yet — use the setup guides below to run from source.
+
 ## Screenshots
 
 | Main workspace | Editor with video |
@@ -126,6 +132,8 @@ On first processing, the app automatically downloads the Real-ESRGAN source and 
 
 ## macOS setup
 
+Prefer an installer? The [DMG](#download) bundles Python and FFmpeg — the setup below is only needed to run from source.
+
 The interface, FFmpeg import/export, and Real-ESRGAN pipeline can also run on macOS. The managed runner uses Apple MPS on supported Apple Silicon systems and CPU otherwise. macOS does not use NVIDIA CUDA here. First-run setup downloads PyTorch and model packages, so test a short clip before processing long footage.
 
 ```bash
@@ -225,7 +233,7 @@ Vesper does not include model checkpoints or runtime archives in this repository
 | [SeedVR2-CLI](https://github.com/delvilo/SeedVR2-CLI) | Wrapper that runs SeedVR2 | Apache License 2.0 |
 | [rife-ncnn-vulkan](https://github.com/nihui/rife-ncnn-vulkan) | Portable runtime package and v4.6 model | [MIT](https://github.com/nihui/rife-ncnn-vulkan/blob/master/LICENSE); the release package retains its bundled license notice, which Vesper keeps after extraction |
 
-FFmpeg, PyTorch, PySide6, Electron, React, and other dependencies retain their own licenses and terms. FFmpeg's applicable license can depend on how it was built; Vesper's setup guides use a separately installed FFmpeg rather than shipping an FFmpeg binary.
+FFmpeg, PyTorch, PySide6, Electron, React, and other dependencies retain their own licenses and terms. FFmpeg's applicable license can depend on how it was built: the macOS DMG bundles static ffmpeg/ffprobe builds from [ffmpeg.martin-riedl.de](https://ffmpeg.martin-riedl.de), which include libx264 and are therefore GPL-built; the source setup guides instead use a separately installed FFmpeg.
 
 ## Contributing
 
