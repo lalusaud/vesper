@@ -24,6 +24,11 @@ function projectRoot() {
 }
 
 function pythonCommand() {
+  if (app.isPackaged) {
+    // The packaged app ships a self-contained CPython (python-build-standalone)
+    // in Resources/python, so no system Python is required.
+    return path.join(process.resourcesPath, 'python', 'bin', 'python3');
+  }
   const root = projectRoot();
   const candidate = process.platform === 'win32'
     ? path.join(root, '.venv', 'Scripts', 'python.exe')
@@ -31,11 +36,27 @@ function pythonCommand() {
   return require('node:fs').existsSync(candidate) ? candidate : (process.platform === 'win32' ? 'python' : 'python3');
 }
 
+function backendEnv() {
+  const env = { ...process.env, PYTHONUNBUFFERED: '1' };
+  if (app.isPackaged) {
+    const resources = process.resourcesPath;
+    // Writable app data (engine checkout, model weights) lives in the user's
+    // Application Support folder, never inside the read-only .app bundle. An
+    // explicit VESPER_DATA_DIR still wins (handy for reusing an existing library).
+    if (!env.VESPER_DATA_DIR) env.VESPER_DATA_DIR = app.getPath('userData');
+    // Bundled ffmpeg/ffprobe must take precedence over anything on the system PATH.
+    env.PATH = path.join(resources, 'bin') + path.delimiter + (env.PATH || '');
+    // The upscaler package ships next to the bundled interpreter.
+    env.PYTHONPATH = resources + (env.PYTHONPATH ? path.delimiter + env.PYTHONPATH : '');
+  }
+  return env;
+}
+
 function startBackend() {
   if (backend && backend.exitCode === null) return;
   backend = spawn(pythonCommand(), ['-u', '-m', 'upscaler.desktop_bridge'], {
     cwd: projectRoot(),
-    env: { ...process.env, PYTHONUNBUFFERED: '1' },
+    env: backendEnv(),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   const lines = readline.createInterface({ input: backend.stdout });

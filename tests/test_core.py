@@ -361,3 +361,18 @@ def test_image_backend_reports_engine_failure(tmp_path):
          patch("upscaler.core.backends.expose_weights_to_upstream"):
         with pytest.raises(RuntimeError, match="exited with status 3"):
             backend.run(source, tmp_path / "work", 2.0, lambda *_: None)
+
+def test_vesper_data_dir_relocates_writable_dirs(tmp_path):
+    import subprocess
+    import sys
+    project_root = Path(__file__).resolve().parents[1]
+    code = ("from upscaler.core import engine_setup, model_catalog; from upscaler import web_server; "
+            "print(engine_setup.ENGINE_DIR); print(model_catalog.MODELS_DIR); print(web_server.WEB_DATA_DIR)")
+    env = dict(os.environ, VESPER_DATA_DIR=str(tmp_path))
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True,
+                            text=True, env=env, cwd=str(project_root))
+    assert result.returncode == 0, result.stderr
+    lines = result.stdout.strip().splitlines()
+    assert lines[0] == str(tmp_path / "engine")
+    assert lines[1] == str(tmp_path / "models")
+    assert lines[2] == str(tmp_path / "web-data")

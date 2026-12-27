@@ -87,8 +87,10 @@ MODELS = (
        best_for="High-end restoration when maximum precision is the priority and the GPU has sufficient VRAM."),
 )
 
-# Keep downloaded weights in the application's project-local model library.
-MODELS_DIR = Path(__file__).resolve().parents[2] / "models"
+# Keep downloaded weights in the application's model library. VESPER_DATA_DIR
+# relocates it (the packaged desktop app uses the user's Application Support folder).
+_DATA_DIR = os.environ.get("VESPER_DATA_DIR")
+MODELS_DIR = Path(_DATA_DIR) / "models" if _DATA_DIR else Path(__file__).resolve().parents[2] / "models"
 MODEL_SETTINGS_FILE = "library-settings.json"
 _model_settings_lock = threading.Lock()
 

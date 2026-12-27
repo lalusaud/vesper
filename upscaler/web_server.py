@@ -16,7 +16,9 @@ from . import desktop_bridge
 from .core.probe import IMAGE_EXTENSIONS
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
-WEB_DATA_DIR = PROJECT_DIR / "web-data"
+# VESPER_DATA_DIR relocates browser-mode uploads/outputs (see engine_setup.py).
+_DATA_DIR = os.environ.get("VESPER_DATA_DIR")
+WEB_DATA_DIR = Path(_DATA_DIR) / "web-data" if _DATA_DIR else PROJECT_DIR / "web-data"
 UPLOAD_DIR = WEB_DATA_DIR / "uploads"
 OUTPUT_DIR = WEB_DATA_DIR / "outputs"
 MEDIA_LOCK = threading.Lock()

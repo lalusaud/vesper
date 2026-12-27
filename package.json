@@ -4,24 +4,64 @@
   "private": true,
   "description": "Cross-platform local video enhancement desktop app",
   "main": "desktop/main.cjs",
+  "author": "Lal Saud <lalusaud@gmail.com>",
   "scripts": {
     "dev": "node scripts/launch-electron.cjs",
     "web": "node scripts/launch-web.cjs",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "desktop": "electron ."
+    "desktop": "electron .",
+    "stage": "node scripts/stage-resources.cjs",
+    "dist": "npm run build && node scripts/stage-resources.cjs && electron-builder --mac"
   },
-  "dependencies": {
-    "electron": "^44.9.3",
-    "lucide-react": "^0.577.0",
-    "react": "^19.3.0",
-    "react-dom": "^19.3.0"
-  },
+  "dependencies": {},
   "devDependencies": {
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^6.0.3",
+    "electron": "^44.9.3",
+    "electron-builder": "^26.18.0",
+    "lucide-react": "^0.577.0",
+    "react": "^19.3.0",
+    "react-dom": "^19.3.0",
     "typescript": "^6.0.3",
     "vite": "^8.3.4"
+  },
+  "build": {
+    "appId": "com.lalusaud.vesper",
+    "productName": "Vesper",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "desktop/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      { "from": "renderer-dist", "to": "renderer-dist" },
+      { "from": "upscaler", "to": "upscaler" },
+      { "from": "build-resources/python", "to": "python" },
+      { "from": "build-resources/bin", "to": "bin" }
+    ],
+    "mac": {
+      "category": "public.app-category.video",
+      "target": [
+        { "target": "dmg", "arch": ["arm64"] }
+      ],
+      "identity": null,
+      "icon": "build/icon.icns",
+      "extendInfo": {
+        "NSDesktopFolderUsageDescription": "Vesper opens the video and image files you choose from your Desktop.",
+        "NSDocumentsFolderUsageDescription": "Vesper opens the video and image files you choose from your Documents folder."
+      }
+    },
+    "dmg": {
+      "title": "Vesper ${version}",
+      "contents": [
+        { "x": 130, "y": 220 },
+        { "x": 410, "y": 220, "type": "link", "path": "/Applications" }
+      ]
+    }
   }
 }

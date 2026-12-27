@@ -14,7 +14,12 @@ for (const entry of (process.env.VESPER_EXTRA_ORIGINS || '').split(',')) {
   }
 }
 
-export default defineConfig({
+export default defineConfig(({ command }) => ({
+  // The packaged Electron app loads the built renderer with loadFile (file://),
+  // where an absolute "/assets/..." path resolves to the filesystem root and the
+  // app never loads. Emit relative asset paths for production builds; the dev
+  // server (http://127.0.0.1:5173) keeps the "/" base.
+  base: command === 'build' ? './' : '/',
   root: 'renderer',
   plugins: [react()],
   server: {
@@ -24,4 +29,4 @@ export default defineConfig({
     proxy: { '/api': { target: 'http://127.0.0.1:8765', changeOrigin: true } },
   },
   build: { outDir: '../renderer-dist', emptyOutDir: true },
-});
+}));

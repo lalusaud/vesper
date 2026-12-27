@@ -17,3 +17,10 @@ models/rife-ncnn-vulkan/
 engine/
 web-data/
 .env
+
+# Packaging / distribution (electron-builder + bundled runtime)
+.cache/
+build-resources/
+release/
+.pyinstaller-cache/
+build/icon.iconset/

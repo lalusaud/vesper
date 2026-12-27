@@ -28,7 +28,11 @@ SEEDVR2_REPOSITORY = "delvilo/SeedVR2-CLI"
 SEEDVR2_REF = os.environ.get("VESPER_SEEDVR2_REF") or "c7086f2de4144789b568ec94605c27b59c5f28e1"
 SEEDVR2_ARCHIVE = f"https://codeload.github.com/{SEEDVR2_REPOSITORY}/zip/{SEEDVR2_REF}"
 PROJECT_DIR = Path(__file__).resolve().parents[2]
-ENGINE_DIR = PROJECT_DIR / "engine"
+# VESPER_DATA_DIR relocates writable app data (the engine checkout and its
+# runtime venv). The packaged desktop app points it at the user's Application
+# Support folder so nothing is written inside the read-only .app bundle.
+_DATA_DIR = os.environ.get("VESPER_DATA_DIR")
+ENGINE_DIR = Path(_DATA_DIR) / "engine" if _DATA_DIR else PROJECT_DIR / "engine"
 DEFAULT_ENGINE_REPO = ENGINE_DIR / "Real-ESRGAN"
 DEFAULT_ENGINE_RUNTIME = ENGINE_DIR / "runtime"
 DEFAULT_SEEDVR2_REPO = ENGINE_DIR / "SeedVR2-CLI"
